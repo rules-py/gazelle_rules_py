@@ -22,10 +22,24 @@ A [Bazel Gazelle](https://github.com/bazel-contrib/bazel-gazelle) language exten
 
 ### 1. `MODULE.bazel`
 
+Until `gazelle_rules_py` and `rules_py` are published to BCR with these features, pin both modules via `git_override` (matching `examples/brownfield/MODULE.bazel`):
+
 ```starlark
 bazel_dep(name = "gazelle", version = "0.55.0")
 bazel_dep(name = "gazelle_rules_py", version = "0.1.0")
 bazel_dep(name = "rules_py", version = "0.0.0")
+
+git_override(
+    module_name = "gazelle_rules_py",
+    commit = "<commit-on-main>",
+    remote = "https://github.com/xangcastle/gazelle_rules_py.git",
+)
+
+git_override(
+    module_name = "rules_py",
+    commit = "fa9c1761d2fe09d3e06ab64c677850bdee1d2fcd",
+    remote = "https://github.com/aspect-build/rules_py.git",
+)
 ```
 
 Configure `rules_py` (including a Python toolchain and a `pypi` hub) and enable dormant `lazy_deps` in `.bazelrc`:
@@ -87,7 +101,7 @@ Configure directives in the root `BUILD.bazel`:
 | `# gazelle:rules_py_bundles <pkg>` | `bazel/lazy_bundles` | Bazel package where cycle bundle `py_library` targets are generated. |
 | `# gazelle:rules_py_modules <file>` | (none) | Repository-relative path to a JSON file mapping third-party module names to Bazel labels. |
 | `# gazelle:rules_py_string_refs <dirs>` | (none) | Comma-separated directories whose dotted string literals are resolved as lazy module references (for settings modules). `patch(...)` targets are resolved everywhere. |
-| `# gazelle:rules_py_emit_type_deps <bool>` | `false` | When `true`, emits `type_deps` on `py_library` targets for `TYPE_CHECKING` imports. Defaults to `false` because `type_deps` is not yet available in `aspect-build/rules_py` `main`; `TYPE_CHECKING` imports are always excluded from `deps` and `lazy_deps`. |
+| `# gazelle:rules_py_emit_type_deps <bool>` | `false` | When `true`, emits `type_deps` on `py_library` targets for `TYPE_CHECKING` imports. Defaults to `false` because it requires `rules_py` with `type_deps` (`aspect-build/rules_py#1724`); `TYPE_CHECKING` imports are always excluded from `deps` and `lazy_deps`. |
 
 ## CLI tools
 
