@@ -31,7 +31,7 @@ bazel_dep(name = "rules_py", version = "0.0.0")
 
 git_override(
     module_name = "gazelle_rules_py",
-    commit = "<commit-on-main>",
+    commit = "6528b8adb7c72f3274045f449e8ca93187f6200c",
     remote = "https://github.com/xangcastle/gazelle_rules_py.git",
 )
 
