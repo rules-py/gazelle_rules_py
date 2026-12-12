@@ -1,4 +1,4 @@
-module github.com/xangcastle/gazelle_rules_py
+module github.com/rules-py/gazelle_rules_py
 
 go 1.24.12
 

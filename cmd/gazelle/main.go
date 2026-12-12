@@ -12,7 +12,7 @@ import (
 	"github.com/bazel-contrib/bazel-gazelle/v2/compat"
 	"github.com/bazel-contrib/bazel-gazelle/v2/language"
 
-	gazelle_rules_py "github.com/xangcastle/gazelle_rules_py"
+	gazelle_rules_py "github.com/rules-py/gazelle_rules_py"
 )
 
 func main() {

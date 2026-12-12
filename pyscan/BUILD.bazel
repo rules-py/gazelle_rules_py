@@ -3,7 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "pyscan",
     srcs = ["pyscan.go"],
-    importpath = "github.com/xangcastle/gazelle_rules_py/pyscan",
+    importpath = "github.com/rules-py/gazelle_rules_py/pyscan",
     visibility = ["//visibility:public"],
 )
 

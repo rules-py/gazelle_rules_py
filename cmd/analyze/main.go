@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/xangcastle/gazelle_rules_py/graph"
+	"github.com/rules-py/gazelle_rules_py/graph"
 )
 
 func splitCSV(v string) []string {

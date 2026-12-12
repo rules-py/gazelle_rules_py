@@ -19,7 +19,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xangcastle/gazelle_rules_py/pyscan"
+	"github.com/rules-py/gazelle_rules_py/pyscan"
 )
 
 //go:embed stdlib.txt

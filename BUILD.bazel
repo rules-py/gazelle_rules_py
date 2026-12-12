@@ -5,7 +5,7 @@ exports_files(["go.mod"])
 go_library(
     name = "gazelle_rules_py",
     srcs = ["language.go"],
-    importpath = "github.com/xangcastle/gazelle_rules_py",
+    importpath = "github.com/rules-py/gazelle_rules_py",
     visibility = ["//visibility:public"],
     deps = [
         "//graph",

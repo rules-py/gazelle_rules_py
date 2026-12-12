@@ -4,7 +4,7 @@ go_library(
     name = "graph",
     srcs = ["graph.go"],
     embedsrcs = ["stdlib.txt"],
-    importpath = "github.com/xangcastle/gazelle_rules_py/graph",
+    importpath = "github.com/rules-py/gazelle_rules_py/graph",
     visibility = ["//visibility:public"],
     deps = ["//pyscan"],
 )
