@@ -22,7 +22,7 @@ A [Bazel Gazelle](https://github.com/bazel-contrib/bazel-gazelle) language exten
 
 ### 1. `MODULE.bazel`
 
-Until `gazelle_rules_py` and `rules_py` are published to BCR with these features, pin both modules via `git_override` (matching `examples/brownfield/MODULE.bazel`):
+`gazelle_rules_py` is not in BCR yet, and it needs a `rules_py` release newer than the one in BCR today ([aspect-build/rules_py#1733](https://github.com/aspect-build/rules_py/issues/1733)). Until both are published, pin them with `git_override` (matching `examples/brownfield/MODULE.bazel`):
 
 ```starlark
 bazel_dep(name = "gazelle", version = "0.55.0")
@@ -32,7 +32,7 @@ bazel_dep(name = "rules_py", version = "0.0.0")
 git_override(
     module_name = "gazelle_rules_py",
     commit = "6528b8adb7c72f3274045f449e8ca93187f6200c",
-    remote = "https://github.com/xangcastle/gazelle_rules_py.git",
+    remote = "https://github.com/rules-py/gazelle_rules_py.git",
 )
 
 git_override(
