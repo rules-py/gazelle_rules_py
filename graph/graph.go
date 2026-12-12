@@ -9,7 +9,9 @@
 package graph
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -77,7 +79,10 @@ func Analyze(root string, cfg Config) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	scans, dataRefs := scanAll(root, paths)
+	scans, dataRefs, err := scanAll(root, paths)
+	if err != nil {
+		return nil, err
+	}
 	index := moduleIndex(paths, cfg.Roots)
 	stdlib := map[string]bool{}
 	for _, name := range strings.Fields(stdlibList) {
@@ -88,13 +93,14 @@ func Analyze(root string, cfg Config) (*Result, error) {
 	for _, p := range paths {
 		pyDirs[Dir(p)] = true
 	}
+	pkgCache := map[string]string{}
 
 	g := newGraph()
 	files := map[string]*File{}
 	exports := map[string]map[string]bool{}
 	for i, p := range paths {
 		f := &File{Path: p, ThirdParty: map[string]pyscan.Kind{}}
-		f.Data, f.DataPackages = packageData(root, p, dataRefs[i], pyDirs, exports)
+		f.Data, f.DataPackages = packageData(root, p, dataRefs[i], pyDirs, pkgCache, exports)
 		files[p] = f
 		g.add(p)
 		own := moduleNames(p, cfg.Roots)
@@ -153,9 +159,21 @@ func Analyze(root string, cfg Config) (*Result, error) {
 	return &Result{Files: files, Bundles: bundles, Exports: exported}, nil
 }
 
+func kindRank(k pyscan.Kind) int {
+	switch k {
+	case pyscan.TopLevel:
+		return 3
+	case pyscan.Deferred:
+		return 2
+	case pyscan.TypeOnly:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func strongerThan(a, b pyscan.Kind) bool {
-	rank := map[pyscan.Kind]int{pyscan.TopLevel: 3, pyscan.Deferred: 2, pyscan.TypeOnly: 1}
-	return rank[a] > rank[b]
+	return kindRank(a) > kindRank(b)
 }
 
 func pythonFiles(root string, skip []string) ([]string, error) {
@@ -185,9 +203,10 @@ func pythonFiles(root string, skip []string) ([]string, error) {
 	return paths, err
 }
 
-func scanAll(root string, paths []string) ([][]pyscan.Import, [][]string) {
+func scanAll(root string, paths []string) ([][]pyscan.Import, [][]string, error) {
 	out := make([][]pyscan.Import, len(paths))
 	data := make([][]string, len(paths))
+	errs := make([]error, len(paths))
 	var wg sync.WaitGroup
 	work := make(chan int)
 	for w := 0; w < 16; w++ {
@@ -195,10 +214,13 @@ func scanAll(root string, paths []string) ([][]pyscan.Import, [][]string) {
 		go func() {
 			defer wg.Done()
 			for i := range work {
-				if src, err := os.ReadFile(filepath.Join(root, paths[i])); err == nil {
-					out[i] = pyscan.Scan(src)
-					data[i] = pyscan.DataRefs(src)
+				src, err := os.ReadFile(filepath.Join(root, paths[i]))
+				if err != nil {
+					errs[i] = err
+					continue
 				}
+				out[i] = pyscan.Scan(src)
+				data[i] = pyscan.DataRefs(src)
 			}
 		}()
 	}
@@ -207,7 +229,12 @@ func scanAll(root string, paths []string) ([][]pyscan.Import, [][]string) {
 	}
 	close(work)
 	wg.Wait()
-	return out, data
+	for _, err := range errs {
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return out, data, nil
 }
 
 type rootedName struct{ root, name string }
@@ -328,7 +355,19 @@ func newGraph() *graph {
 func (g *graph) add(n string) { g.nodes = append(g.nodes, n) }
 
 func (g *graph) edge(from, to string, kind pyscan.Kind) {
-	m := map[pyscan.Kind]map[string]set{pyscan.TopLevel: g.eager, pyscan.Deferred: g.lazy, pyscan.TypeOnly: g.typing, pyscan.StringRef: g.strings}[kind]
+	var m map[string]set
+	switch kind {
+	case pyscan.TopLevel:
+		m = g.eager
+	case pyscan.Deferred:
+		m = g.lazy
+	case pyscan.TypeOnly:
+		m = g.typing
+	case pyscan.StringRef:
+		m = g.strings
+	default:
+		return
+	}
 	if m[from] == nil {
 		m[from] = set{}
 	}
@@ -437,10 +476,22 @@ func (g *graph) bundles() (map[string]int, []Bundle) {
 		}
 	}
 	sort.Slice(comps, func(i, j int) bool { return comps[i][0] < comps[j][0] })
-	bundleOf := map[string]int{}
-	var bundles []Bundle
+	replacer := strings.NewReplacer("/", "_", ".", "_", "-", "_")
+	baseNames := make([]string, len(comps))
+	baseCounts := map[string]int{}
 	for i, comp := range comps {
-		name := "cycle_" + strings.NewReplacer("/", "_", ".", "_", "-", "_").Replace(strings.TrimSuffix(comp[0], ".py"))
+		base := "cycle_" + replacer.Replace(strings.TrimSuffix(comp[0], ".py"))
+		baseNames[i] = base
+		baseCounts[base]++
+	}
+	bundleOf := map[string]int{}
+	bundles := make([]Bundle, 0, len(comps))
+	for i, comp := range comps {
+		name := baseNames[i]
+		if baseCounts[name] > 1 {
+			sum := sha256.Sum256([]byte(comp[0]))
+			name = fmt.Sprintf("%s_%x", name, sum[:4])
+		}
 		bundles = append(bundles, Bundle{Name: name, Members: comp})
 		for _, m := range comp {
 			bundleOf[m] = i
@@ -457,10 +508,8 @@ func (g *graph) lazyEntries(p string, bundleOf map[string]int, bundles []Bundle)
 	entries := map[string]bool{}
 	seen := map[string]bool{p: true}
 	queue := []string{p}
-	for len(queue) > 0 {
-		v := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		for w := range union(g.lazy[v], g.strings[v]) {
+	visit := func(edges set) {
+		for w := range edges {
 			entry := w
 			if b, ok := bundleOf[w]; ok {
 				entry = bundles[b].Name
@@ -473,6 +522,12 @@ func (g *graph) lazyEntries(p string, bundleOf map[string]int, bundles []Bundle)
 				queue = append(queue, w)
 			}
 		}
+	}
+	for len(queue) > 0 {
+		v := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		visit(g.lazy[v])
+		visit(g.strings[v])
 		for w := range g.eager[v] {
 			if !seen[w] {
 				seen[w] = true
@@ -488,12 +543,12 @@ func (g *graph) lazyEntries(p string, bundleOf map[string]int, bundles []Bundle)
 	return out
 }
 
-func packageData(root, p string, refs []string, pyDirs map[string]bool, exports map[string]map[string]bool) ([]string, []string) {
+func packageData(root, p string, refs []string, pyDirs map[string]bool, pkgCache map[string]string, exports map[string]map[string]bool) ([]string, []string) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	pkg := packageOf(root, Dir(p), pyDirs)
-	var own []string
+	pkg := packageOf(root, Dir(p), pyDirs, pkgCache)
+	own := map[string]bool{}
 	owners := map[string]bool{}
 	for _, ref := range refs {
 		target := path.Clean(path.Join(Dir(p), ref))
@@ -506,13 +561,13 @@ func packageData(root, p string, refs []string, pyDirs map[string]bool, exports 
 		if info, err := os.Stat(filepath.Join(root, target)); err != nil || info.IsDir() {
 			continue
 		}
-		owner := packageOf(root, Dir(target), pyDirs)
+		owner := packageOf(root, Dir(target), pyDirs, pkgCache)
 		rel := target
 		if owner != "" && owner != "." {
 			rel = strings.TrimPrefix(target, owner+"/")
 		}
 		if owner == pkg {
-			own = append(own, rel)
+			own[rel] = true
 			continue
 		}
 		if exports[owner] == nil {
@@ -521,24 +576,42 @@ func packageData(root, p string, refs []string, pyDirs map[string]bool, exports 
 		exports[owner][rel] = true
 		owners[owner] = true
 	}
-	sort.Strings(own)
-	return own, sortedKeys(owners)
+	return sortedKeys(own), sortedKeys(owners)
 }
 
-func packageOf(root, dir string, pyDirs map[string]bool) string {
+func packageOf(root, dir string, pyDirs map[string]bool, cache map[string]string) string {
+	var visited []string
+	found := ""
 	for d := dir; ; d = Dir(d) {
-		if pyDirs[d] {
-			return d
+		if pkg, ok := cache[d]; ok {
+			found = pkg
+			break
 		}
+		visited = append(visited, d)
+		if pyDirs[d] {
+			found = d
+			break
+		}
+		hasBuild := false
 		for _, name := range []string{"BUILD.bazel", "BUILD"} {
 			if _, err := os.Stat(filepath.Join(root, d, name)); err == nil {
-				return d
+				hasBuild = true
+				break
 			}
 		}
+		if hasBuild {
+			found = d
+			break
+		}
 		if d == "." || d == "" {
-			return ""
+			found = ""
+			break
 		}
 	}
+	for _, d := range visited {
+		cache[d] = found
+	}
+	return found
 }
 
 func underAny(p string, dirs []string) bool {
@@ -548,20 +621,6 @@ func underAny(p string, dirs []string) bool {
 		}
 	}
 	return false
-}
-
-func union(a, b set) set {
-	if len(b) == 0 {
-		return a
-	}
-	out := set{}
-	for k := range a {
-		out[k] = struct{}{}
-	}
-	for k := range b {
-		out[k] = struct{}{}
-	}
-	return out
 }
 
 func reach(from string, adj map[string]set) map[string]bool {

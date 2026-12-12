@@ -15,6 +15,7 @@ package gazelle_rules_py
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"path"
@@ -100,25 +101,40 @@ func (*rulesPy) Configure(c *config.Config, rel string, f *rule.File) {
 		return
 	}
 	for _, d := range f.Directives {
-		switch d.Key {
-		case rootsDirective:
-			s.roots = splitList(d.Value)
-		case skipDirective:
-			s.skip = splitList(d.Value)
-		case stringsDirective:
-			s.stringRefDirs = splitList(d.Value)
-		case bundlesDirective:
-			s.bundlesPackage = strings.Trim(d.Value, "/")
-		case modulesDirective:
-			s.modulesFile = d.Value
-		case emitTypeDepsDirective:
-			v, err := strconv.ParseBool(strings.TrimSpace(d.Value))
-			if err != nil {
-				log.Fatalf("%s: invalid %s value %q: %v", languageName, emitTypeDepsDirective, d.Value, err)
-			}
-			s.emitTypeDeps = v
+		if err := applyDirective(s, d.Key, d.Value); err != nil {
+			log.Fatalf("%s: %v", languageName, err)
 		}
 	}
+}
+
+func applyDirective(s *settings, key, value string) error {
+	switch key {
+	case rootsDirective:
+		roots := splitList(value)
+		if len(roots) == 0 {
+			return fmt.Errorf("%s must list at least one root", rootsDirective)
+		}
+		s.roots = roots
+	case skipDirective:
+		s.skip = splitList(value)
+	case stringsDirective:
+		s.stringRefDirs = splitList(value)
+	case bundlesDirective:
+		pkg := strings.Trim(strings.TrimSpace(value), "/")
+		if pkg == "" {
+			return fmt.Errorf("%s must be a non-empty subpackage", bundlesDirective)
+		}
+		s.bundlesPackage = pkg
+	case modulesDirective:
+		s.modulesFile = strings.TrimSpace(value)
+	case emitTypeDepsDirective:
+		v, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("invalid %s value %q: %w", emitTypeDepsDirective, value, err)
+		}
+		s.emitTypeDeps = v
+	}
+	return nil
 }
 
 func splitList(v string) []string {
@@ -243,7 +259,8 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		} else {
 			setNonEmpty(r, "lazy_deps", l.labels(f.LazyDeps, args.Rel, s))
 			if s.emitTypeDeps {
-				setNonEmpty(r, "type_deps", l.labels(f.TypeDeps, args.Rel, s))
+				typeDeps := append(l.labels(f.TypeDeps, args.Rel, s), l.thirdParty(f.ThirdParty, pyscan.TypeOnly)...)
+				setNonEmpty(r, "type_deps", dedupSorted(typeDeps))
 			}
 		}
 		setNonEmpty(r, "deps", dedupSorted(deps))

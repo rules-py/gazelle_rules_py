@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -188,5 +189,73 @@ func TestDataInNewPythonPackageWithoutExistingBuildFile(t *testing.T) {
 	}
 	if len(f.DataPackages) != 0 {
 		t.Errorf("DataPackages = %v, want none", f.DataPackages)
+	}
+}
+
+func TestBundleNameCollisionDisambiguatedDeterministically(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"a/__init__.py":   "",
+		"a/b_c.py":        "def f():\n    import a.other1\n",
+		"a/other1.py":     "import a.b_c\n",
+		"a_b/__init__.py": "",
+		"a_b/c.py":        "def g():\n    import a_b.other2\n",
+		"a_b/other2.py":   "import a_b.c\n",
+	})
+	res1, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res1.Bundles) != 2 {
+		t.Fatalf("len(Bundles) = %d, want 2: %+v", len(res1.Bundles), res1.Bundles)
+	}
+	if res1.Bundles[0].Name == res1.Bundles[1].Name {
+		t.Errorf("bundle names collided: %q", res1.Bundles[0].Name)
+	}
+	for _, b := range res1.Bundles {
+		if !strings.HasPrefix(b.Name, "cycle_a_b_c_") {
+			t.Errorf("bundle name %q does not have disambiguated prefix cycle_a_b_c_", b.Name)
+		}
+	}
+	if !reflect.DeepEqual(res1.Bundles, res2.Bundles) {
+		t.Errorf("non-deterministic bundles: %+v vs %+v", res1.Bundles, res2.Bundles)
+	}
+}
+
+func TestDuplicateDataRefsAreDeduplicated(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"app/BUILD.bazel":   "",
+		"app/models.py":     "import os\nA = os.path.join(os.path.dirname(__file__), 'defaults.json')\nB = './defaults.json'\nC = 'app/defaults.json'\n",
+		"app/defaults.json": "{}",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Files["app/models.py"].Data; !reflect.DeepEqual(got, []string{"defaults.json"}) {
+		t.Errorf("Data = %v, want [defaults.json]", got)
+	}
+}
+
+func TestAnalyzePropagatesReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read chmod 000 files")
+	}
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"app/unreadable.py": "import os\n",
+	})
+	target := filepath.Join(root, "app/unreadable.py")
+	if err := os.Chmod(target, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(target, 0o644) })
+	if _, err := Analyze(root, Config{Roots: []string{"."}}); err == nil {
+		t.Errorf("Analyze() error = nil, want read error")
 	}
 }

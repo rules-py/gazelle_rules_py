@@ -52,12 +52,13 @@ func findRule(rules []*rule.Rule, kind, name string) *rule.Rule {
 func TestDirectivesAndTypeDepsToggle(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
+		"modules.json":    `{"mypy_ext": "@pypi//mypy_ext"}`,
 		"pkg/__init__.py": "",
-		"pkg/a.py":        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pkg import b\ndef run():\n    from pkg import b\n    return b\n",
+		"pkg/a.py":        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pkg import b\n    import mypy_ext\ndef run():\n    from pkg import b\n    return b\n",
 		"pkg/b.py":        "from pkg import a\n",
 	})
 
-	cDefault, langDefault := configureRoot(t, root, "# gazelle:rules_py_bundles bazel/bundles\n")
+	cDefault, langDefault := configureRoot(t, root, "# gazelle:rules_py_bundles bazel/bundles\n# gazelle:rules_py_modules modules.json\n")
 	resDefault := langDefault.GenerateRules(language.GenerateArgs{
 		Config:       cDefault,
 		Dir:          filepath.Join(root, "pkg"),
@@ -75,7 +76,7 @@ func TestDirectivesAndTypeDepsToggle(t *testing.T) {
 		t.Errorf("lazy_deps = %v, want [//bazel/bundles:cycle_pkg_a]", got)
 	}
 
-	cEnabled, langEnabled := configureRoot(t, root, "# gazelle:rules_py_bundles bazel/bundles\n# gazelle:rules_py_emit_type_deps true\n")
+	cEnabled, langEnabled := configureRoot(t, root, "# gazelle:rules_py_bundles bazel/bundles\n# gazelle:rules_py_modules  modules.json  \n# gazelle:rules_py_emit_type_deps true\n")
 	resEnabled := langEnabled.GenerateRules(language.GenerateArgs{
 		Config:       cEnabled,
 		Dir:          filepath.Join(root, "pkg"),
@@ -83,8 +84,32 @@ func TestDirectivesAndTypeDepsToggle(t *testing.T) {
 		RegularFiles: []string{"__init__.py", "a.py", "b.py"},
 	})
 	aRuleEnabled := findRule(resEnabled.Gen, "py_library", "a")
-	if got := aRuleEnabled.AttrStrings("type_deps"); !reflect.DeepEqual(got, []string{":b"}) {
-		t.Errorf("enabled type_deps = %v, want [:b]", got)
+	if got := aRuleEnabled.AttrStrings("type_deps"); !reflect.DeepEqual(got, []string{":b", "@pypi//mypy_ext"}) {
+		t.Errorf("enabled type_deps = %v, want [:b @pypi//mypy_ext]", got)
+	}
+}
+
+func TestDirectiveValidation(t *testing.T) {
+	s := &settings{roots: []string{"."}, bundlesPackage: "bazel/lazy_bundles"}
+	for _, tc := range []struct {
+		key, value string
+	}{
+		{rootsDirective, ""},
+		{rootsDirective, " , / "},
+		{bundlesDirective, ""},
+		{bundlesDirective, "/"},
+		{bundlesDirective, "  ///  "},
+		{emitTypeDepsDirective, "notabool"},
+	} {
+		if err := applyDirective(s, tc.key, tc.value); err == nil {
+			t.Errorf("applyDirective(%q, %q) = nil, want error", tc.key, tc.value)
+		}
+	}
+	if err := applyDirective(s, modulesDirective, "  bazel/modules.json  "); err != nil {
+		t.Fatalf("applyDirective(%q) unexpected error: %v", modulesDirective, err)
+	}
+	if s.modulesFile != "bazel/modules.json" {
+		t.Errorf("modulesFile = %q, want %q", s.modulesFile, "bazel/modules.json")
 	}
 }
 
