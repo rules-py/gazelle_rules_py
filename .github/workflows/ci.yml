@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Go tests
+        run: go test ./...
+      - name: Bazel tests
+        run: bazel test //...
+      - name: Brownfield example gazelle diff
+        working-directory: examples/brownfield
+        run: bazel run //:gazelle -- -mode=diff
+      - name: Brownfield example tests
+        working-directory: examples/brownfield
+        run: bazel test //...

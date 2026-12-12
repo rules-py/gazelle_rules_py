@@ -1,0 +1,128 @@
+# gazelle_rules_py
+
+A [Bazel Gazelle](https://github.com/bazel-contrib/bazel-gazelle) language extension for [aspect-build/rules_py](https://github.com/aspect-build/rules_py).
+
+`gazelle_rules_py` scans a repository's Python source files without invoking a Python interpreter or CGo and generates one `py_library` or `py_pytest_test` target per `.py` file. It targets brownfield Python repositories where top-level cycles, deferred imports, `TYPE_CHECKING` imports, string-based module references, `mock.patch` targets, `pytest_plugins`, and `__file__`-relative data files are common.
+
+## How it works
+
+1. **Import classification (`pyscan`)**: scans logical Python lines and classifies each import as:
+   - `TopLevel`: runs at import time (becomes `deps`).
+   - `Deferred`: runs inside a function or method body (becomes `lazy_deps`).
+   - `TypeOnly`: inside `if TYPE_CHECKING:` or `if typing.TYPE_CHECKING:` (excluded from runtime `deps` and `lazy_deps`).
+   - `StringRef`: dotted module names in `patch(...)` calls anywhere in the repo, or in string literals under directories listed in `# gazelle:rules_py_string_refs`.
+   - `pytest_plugins`: top-level module lists treated as eager imports.
+2. **Cycle handling (`graph`)**:
+   - Back edges in the top-level import graph are demoted to lazy edges so `deps` stays acyclic without merging files into coarse targets.
+   - Strongly connected components of the combined eager and lazy graph become bundle `py_library` targets in the configured bundles package (default `bazel/lazy_bundles`). Because `rules_py` materializes `lazy_deps` one hop deep, `lazy_deps` references those bundles rather than repeating large closures on every library.
+3. **Data files**: detects file paths opened relative to `__file__` (or repo-relative paths). Same-package files go into `data`; files owned by another Bazel package are exported via a `filegroup(name = "py_data")` in that package and referenced from `data`.
+4. **Tests (`py_pytest_test`)**: files named `test_*.py` or `*_test.py` that are not imported by another file become `py_pytest_test` targets. Their `deps` include eager deps, lazy deps, ancestor `__init__.py` libraries, ancestor `conftest.py` libraries, and `pytest` (when mapped in `rules_py_modules`).
+
+## Setup
+
+### 1. `MODULE.bazel`
+
+```starlark
+bazel_dep(name = "gazelle", version = "0.55.0")
+bazel_dep(name = "gazelle_rules_py", version = "0.1.0")
+bazel_dep(name = "rules_py", version = "0.0.0")
+```
+
+Configure `rules_py` (including a Python toolchain and a `pypi` hub) and enable dormant `lazy_deps` in `.bazelrc`:
+
+```text
+common --experimental_dormant_deps
+common --@rules_py//py:enable_lazy_deps
+```
+
+### 2. Root `BUILD.bazel`
+
+```starlark
+load("@gazelle//:def.bzl", "gazelle", "gazelle_binary")
+
+# gazelle:rules_py_roots .
+# gazelle:rules_py_bundles bazel/lazy_bundles
+# gazelle:rules_py_modules bazel/modules.json
+# gazelle:rules_py_string_refs settings
+
+gazelle_binary(
+    name = "gazelle_bin",
+    languages = ["@gazelle_rules_py"],
+)
+
+gazelle(
+    name = "gazelle",
+    gazelle = ":gazelle_bin",
+)
+```
+
+Create an empty `BUILD.bazel` in the bundles package (`bazel/lazy_bundles/BUILD.bazel`) so Gazelle visits it and generates cycle bundle targets.
+
+### 3. Third-party module map (`bazel/modules.json`)
+
+Map top-level or dotted third-party module names to their Bazel labels:
+
+```json
+{
+  "pytest": "@pypi//pytest",
+  "yaml": "@pypi//pyyaml"
+}
+```
+
+### 4. Run Gazelle
+
+```bash
+bazel run //:gazelle
+bazel run //:gazelle -- -mode=diff
+```
+
+## Directives
+
+Configure directives in the root `BUILD.bazel`:
+
+| Directive | Default | Description |
+| --- | --- | --- |
+| `# gazelle:rules_py_roots <dirs>` | `.` | Comma-separated first-party import roots relative to the repository root, in `sys.path` order. |
+| `# gazelle:rules_py_skip <dirs>` | (none) | Comma-separated directories or directory names to exclude from scanning. |
+| `# gazelle:rules_py_bundles <pkg>` | `bazel/lazy_bundles` | Bazel package where cycle bundle `py_library` targets are generated. |
+| `# gazelle:rules_py_modules <file>` | (none) | Repository-relative path to a JSON file mapping third-party module names to Bazel labels. |
+| `# gazelle:rules_py_string_refs <dirs>` | (none) | Comma-separated directories whose dotted string literals are resolved as lazy module references (for settings modules). `patch(...)` targets are resolved everywhere. |
+| `# gazelle:rules_py_emit_type_deps <bool>` | `false` | When `true`, emits `type_deps` on `py_library` targets for `TYPE_CHECKING` imports. Defaults to `false` because `type_deps` is not yet available in `aspect-build/rules_py` `main`; `TYPE_CHECKING` imports are always excluded from `deps` and `lazy_deps`. |
+
+## CLI tools
+
+- `//cmd/gazelle`: standalone Gazelle binary configured with only `gazelle_rules_py`.
+- `//cmd/analyze`: inspects a repository's Python import graph and prints cycle, bundle, and `lazy_deps` size statistics.
+
+```bash
+bazel run //cmd/analyze -- --roots=. --skip=third_party --string-refs=settings /path/to/repo
+```
+
+## Example
+
+`examples/brownfield` is a standalone Bazel module demonstrating:
+
+- `TYPE_CHECKING` import cycle
+- Deferred import cycle resolved via a bundle in `bazel/lazy_bundles`
+- `mock.patch` targeting a module without a direct import
+- Dotted string module references in `settings/`
+- Same-package and cross-package `__file__` data (`py_data` filegroup)
+- Ancestor `__init__.py` dependencies on tests
+- `pytest_plugins` loaded via `conftest.py`
+
+```bash
+cd examples/brownfield
+bazel run //:gazelle -- -mode=diff
+bazel test //...
+```
+
+## Development
+
+```bash
+go test ./...
+bazel test //...
+```
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

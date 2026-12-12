@@ -1,0 +1,57 @@
+load("@rules_py//py:defs.bzl", "py_library")
+
+py_library(
+    name = "__init__",
+    srcs = ["__init__.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "conftest",
+    srcs = ["conftest.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+    deps = [":fixtures"],
+)
+
+py_library(
+    name = "fixtures",
+    srcs = ["fixtures.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+    deps = ["@pypi//pytest"],
+)
+
+py_library(
+    name = "models",
+    srcs = ["models.py"],
+    data = [
+        "defaults.json",
+        "//shared:py_data",
+    ],
+    imports = [".."],
+    lazy_deps = [
+        "//app/plugin:formatter",
+        "//bazel/lazy_bundles:cycle_app_models",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "notifier",
+    srcs = ["notifier.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "service",
+    srcs = ["service.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":models",
+        "//settings:config",
+    ],
+)

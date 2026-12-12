@@ -1,0 +1,192 @@
+package graph
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func write(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, src := range files {
+		full := filepath.Join(root, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStringRefsBecomeLazyDepsOfTheirLongestModulePrefix(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"settings/__init__.py":   "",
+		"settings/base.py":       "EXT = ['rendering.template.i18n', 'api.example.com', 'rendering', 'six.moves.x']\n",
+		"rendering/__init__.py":  "",
+		"rendering/template.py":  "",
+		"core/__init__.py":       "",
+		"core/logic/__init__.py": "",
+		"core/logic/account.py":  "",
+		"testing/__init__.py":    "",
+		"testing/patches.py":     "def start():\n    mock.patch('core.logic.account.run').start()\n",
+		"api/__init__.py":        "",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}, StringRefDirs: []string{"settings"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string][]string{
+		"settings/base.py":   {"rendering/template.py"},
+		"testing/patches.py": {"core/logic/account.py"},
+	} {
+		f := res.Files[path]
+		if len(f.Deps) != 0 || len(f.TypeDeps) != 0 {
+			t.Errorf("%s: Deps=%v TypeDeps=%v, want none", path, f.Deps, f.TypeDeps)
+		}
+		if !reflect.DeepEqual(f.LazyDeps, want) {
+			t.Errorf("%s: LazyDeps=%v, want %v", path, f.LazyDeps, want)
+		}
+		if len(f.ThirdParty) != 0 {
+			t.Errorf("%s: ThirdParty=%v, want none", path, f.ThirdParty)
+		}
+	}
+}
+
+func TestStringRefsChainButDoNotFormBundles(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"a/__init__.py": "",
+		"a/x.py":        "REF = 'a.y.thing'\n",
+		"a/y.py":        "REF = 'a.x.thing'\nOTHER = 'a.z.thing'\n",
+		"a/z.py":        "",
+		"b/__init__.py": "",
+		"b/w.py":        "REF = 'a.z.thing'\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}, StringRefDirs: []string{"a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Bundles) != 0 {
+		t.Errorf("Bundles = %+v, want none", res.Bundles)
+	}
+	if got := res.Files["a/x.py"].LazyDeps; !reflect.DeepEqual(got, []string{"a/y.py", "a/z.py"}) {
+		t.Errorf("a/x.py LazyDeps = %v, want [a/y.py a/z.py]", got)
+	}
+	if got := res.Files["b/w.py"].LazyDeps; len(got) != 0 {
+		t.Errorf("b/w.py LazyDeps = %v, want none: b is not a string-ref dir", got)
+	}
+}
+
+func TestDataOfTheSamePackage(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"flags/BUILD.bazel":    "",
+		"flags/__init__.py":    "",
+		"flags/utils.py":       "import os\nP = os.path.join(os.path.dirname(__file__), 'control.json')\nQ = 'sub/rules.yaml'\nR = '../other/x.json'\nS = 'missing.json'\n",
+		"flags/control.json":   "{}",
+		"flags/sub/rules.yaml": "",
+		"other/BUILD.bazel":    "",
+		"other/x.json":         "{}",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := res.Files["flags/utils.py"]
+	if !reflect.DeepEqual(f.Data, []string{"control.json", "sub/rules.yaml"}) {
+		t.Errorf("Data = %v, want [control.json sub/rules.yaml]", f.Data)
+	}
+	if !reflect.DeepEqual(f.DataPackages, []string{"other"}) {
+		t.Errorf("DataPackages = %v, want [other]", f.DataPackages)
+	}
+	if got := res.Exports["other"]; !reflect.DeepEqual(got, []string{"x.json"}) {
+		t.Errorf("Exports[other] = %v, want [x.json]", got)
+	}
+}
+
+func TestDataOfASubpackageIsExported(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"catalog/BUILD.bazel":            "",
+		"catalog/__init__.py":            "",
+		"catalog/consts.py":              "from os import path\nP = path.join(path.dirname(__file__), 'eval/data/products.txt')\n",
+		"catalog/eval/BUILD.bazel":       "",
+		"catalog/eval/data/products.txt": "",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := res.Files["catalog/consts.py"]
+	if len(f.Data) != 0 || !reflect.DeepEqual(f.DataPackages, []string{"catalog/eval"}) {
+		t.Errorf("Data = %v, DataPackages = %v, want none and [catalog/eval]", f.Data, f.DataPackages)
+	}
+	if got := res.Exports["catalog/eval"]; !reflect.DeepEqual(got, []string{"data/products.txt"}) {
+		t.Errorf("Exports[catalog/eval] = %v, want [data/products.txt]", got)
+	}
+}
+
+func TestRepoRootPathsAreData(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"libs/t/BUILD.bazel":          "",
+		"libs/t/test_img.py":          "IMG = 'tests/img/a.jpg'\nHTML = 'libs/t/data/page.html'\nROUTE = 'api/v3/users.json'\nDIR = 'tests/img/sub.d'\n",
+		"libs/t/data/page.html":       "",
+		"tests/img/BUILD.bazel":       "",
+		"tests/img/a.jpg":             "",
+		"tests/img/sub.d/BUILD.bazel": "",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := res.Files["libs/t/test_img.py"]
+	if !reflect.DeepEqual(f.Data, []string{"data/page.html"}) || !reflect.DeepEqual(f.DataPackages, []string{"tests/img"}) {
+		t.Errorf("Data = %v, DataPackages = %v, want [data/page.html] and [tests/img]", f.Data, f.DataPackages)
+	}
+	if got := res.Exports["tests/img"]; !reflect.DeepEqual(got, []string{"a.jpg"}) {
+		t.Errorf("Exports[tests/img] = %v, want [a.jpg]", got)
+	}
+}
+
+func TestUnresolvedSettingsStringsAreKeptForThirdPartyLookup(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"settings/__init__.py": "",
+		"settings/base.py":     "INSTALLED_APPS = ['django_extensions', 'os', 'settings.base']\n",
+		"libs/x.py":            "Y = 'django_extensions'\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}, StringRefDirs: []string{"settings"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Files["settings/base.py"].StringModules; !reflect.DeepEqual(got, []string{"django_extensions"}) {
+		t.Errorf("settings StringModules = %v, want [django_extensions]", got)
+	}
+	if got := res.Files["libs/x.py"].StringModules; len(got) != 0 {
+		t.Errorf("libs StringModules = %v, want none", got)
+	}
+}
+
+func TestDataInNewPythonPackageWithoutExistingBuildFile(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"BUILD.bazel":       "",
+		"app/models.py":     "import os\nP = os.path.join(os.path.dirname(__file__), 'defaults.json')\n",
+		"app/defaults.json": "{}",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := res.Files["app/models.py"]
+	if !reflect.DeepEqual(f.Data, []string{"defaults.json"}) {
+		t.Errorf("Data = %v, want [defaults.json]", f.Data)
+	}
+	if len(f.DataPackages) != 0 {
+		t.Errorf("DataPackages = %v, want none", f.DataPackages)
+	}
+}

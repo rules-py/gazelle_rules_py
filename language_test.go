@@ -1,0 +1,120 @@
+package gazelle_rules_py
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/bazelbuild/bazel-gazelle/config"
+	"github.com/bazelbuild/bazel-gazelle/language"
+	"github.com/bazelbuild/bazel-gazelle/rule"
+)
+
+func writeFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, src := range files {
+		full := filepath.Join(root, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func configureRoot(t *testing.T, root string, rootBuild string) (*config.Config, language.Language) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, "BUILD.bazel"), []byte(rootBuild), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := rule.LoadFile(filepath.Join(root, "BUILD.bazel"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := config.New()
+	c.RepoRoot = root
+	lang := NewLanguage()
+	lang.Configure(c, "", f)
+	return c, lang
+}
+
+func findRule(rules []*rule.Rule, kind, name string) *rule.Rule {
+	for _, r := range rules {
+		if r.Kind() == kind && r.Name() == name {
+			return r
+		}
+	}
+	return nil
+}
+
+func TestDirectivesAndTypeDepsToggle(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"pkg/__init__.py": "",
+		"pkg/a.py":        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pkg import b\ndef run():\n    from pkg import b\n    return b\n",
+		"pkg/b.py":        "from pkg import a\n",
+	})
+
+	cDefault, langDefault := configureRoot(t, root, "# gazelle:rules_py_bundles bazel/bundles\n")
+	resDefault := langDefault.GenerateRules(language.GenerateArgs{
+		Config:       cDefault,
+		Dir:          filepath.Join(root, "pkg"),
+		Rel:          "pkg",
+		RegularFiles: []string{"__init__.py", "a.py", "b.py"},
+	})
+	aRule := findRule(resDefault.Gen, "py_library", "a")
+	if aRule == nil {
+		t.Fatalf("missing py_library a")
+	}
+	if got := aRule.AttrStrings("type_deps"); len(got) != 0 {
+		t.Errorf("default type_deps = %v, want empty", got)
+	}
+	if got := aRule.AttrStrings("lazy_deps"); !reflect.DeepEqual(got, []string{"//bazel/bundles:cycle_pkg_a"}) {
+		t.Errorf("lazy_deps = %v, want [//bazel/bundles:cycle_pkg_a]", got)
+	}
+
+	cEnabled, langEnabled := configureRoot(t, root, "# gazelle:rules_py_bundles bazel/bundles\n# gazelle:rules_py_emit_type_deps true\n")
+	resEnabled := langEnabled.GenerateRules(language.GenerateArgs{
+		Config:       cEnabled,
+		Dir:          filepath.Join(root, "pkg"),
+		Rel:          "pkg",
+		RegularFiles: []string{"__init__.py", "a.py", "b.py"},
+	})
+	aRuleEnabled := findRule(resEnabled.Gen, "py_library", "a")
+	if got := aRuleEnabled.AttrStrings("type_deps"); !reflect.DeepEqual(got, []string{":b"}) {
+		t.Errorf("enabled type_deps = %v, want [:b]", got)
+	}
+}
+
+func TestGeneratesBundleAndPytestRuleWithInitsAndConftest(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"modules.json":        `{"pytest": "@pypi//pytest"}`,
+		"app/__init__.py":     "",
+		"app/conftest.py":     "",
+		"app/sub/__init__.py": "",
+		"app/sub/test_ok.py":  "def test_it():\n    from app.sub import helper\n",
+		"app/sub/helper.py":   "VALUE = 1\n",
+	})
+
+	c, lang := configureRoot(t, root, "# gazelle:rules_py_modules modules.json\n")
+	res := lang.GenerateRules(language.GenerateArgs{
+		Config:       c,
+		Dir:          filepath.Join(root, "app/sub"),
+		Rel:          "app/sub",
+		RegularFiles: []string{"__init__.py", "helper.py", "test_ok.py"},
+	})
+	testRule := findRule(res.Gen, "py_pytest_test", "test_ok")
+	if testRule == nil {
+		t.Fatalf("missing py_pytest_test test_ok")
+	}
+	wantDeps := []string{"//app:__init__", "//app:conftest", ":__init__", ":helper", "@pypi//pytest"}
+	if got := testRule.AttrStrings("deps"); !reflect.DeepEqual(got, wantDeps) {
+		t.Errorf("test deps = %v, want %v", got, wantDeps)
+	}
+	if got := testRule.AttrStrings("lazy_deps"); len(got) != 0 {
+		t.Errorf("test lazy_deps = %v, want empty", got)
+	}
+}

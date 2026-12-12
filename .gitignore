@@ -1,0 +1,6 @@
+bazel-*
+MODULE.bazel.lock
+/.ijwb
+/.aspect
+*.swp
+.DS_Store

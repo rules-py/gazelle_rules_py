@@ -1,0 +1,24 @@
+load("@rules_py//py:defs.bzl", "py_library", "py_pytest_test")
+
+py_library(
+    name = "__init__",
+    srcs = ["__init__.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+)
+
+py_pytest_test(
+    name = "test_workflow",
+    srcs = ["test_workflow.py"],
+    imports = ["../.."],
+    deps = [
+        ":__init__",
+        "//app:__init__",
+        "//app:conftest",
+        "//app:models",
+        "//app:notifier",
+        "//app/plugin:formatter",
+        "//bazel/lazy_bundles:cycle_app_models",
+        "@pypi//pytest",
+    ],
+)

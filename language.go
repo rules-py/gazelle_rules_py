@@ -1,0 +1,484 @@
+// Package gazelle_rules_py is a Gazelle language that generates one rules_py py_library or
+// py_pytest_test per Python file, placing top-level imports in deps, deferred and cycle-closing
+// imports in lazy_deps, and optionally TYPE_CHECKING imports in type_deps.
+//
+// Directives, set in the root BUILD file:
+//
+//	# gazelle:rules_py_roots .,libs                    import roots, in sys.path order
+//	# gazelle:rules_py_skip third_party,tmp            directories that are not analyzed
+//	# gazelle:rules_py_bundles bazel/lazy_bundles      package of the cycle bundles
+//	# gazelle:rules_py_modules bazel/modules.json      third-party module to label map
+//	# gazelle:rules_py_string_refs settings            dirs whose dotted strings name modules
+//	# gazelle:rules_py_emit_type_deps false            emit type_deps on py_library targets
+package gazelle_rules_py
+
+import (
+	"encoding/json"
+	"flag"
+	"log"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/bazelbuild/bazel-gazelle/config"
+	"github.com/bazelbuild/bazel-gazelle/label"
+	"github.com/bazelbuild/bazel-gazelle/language"
+	"github.com/bazelbuild/bazel-gazelle/repo"
+	"github.com/bazelbuild/bazel-gazelle/resolve"
+	"github.com/bazelbuild/bazel-gazelle/rule"
+
+	"github.com/xangcastle/gazelle_rules_py/graph"
+	"github.com/xangcastle/gazelle_rules_py/pyscan"
+)
+
+const languageName = "rules_py"
+
+const (
+	rootsDirective        = "rules_py_roots"
+	skipDirective         = "rules_py_skip"
+	bundlesDirective      = "rules_py_bundles"
+	modulesDirective      = "rules_py_modules"
+	stringsDirective      = "rules_py_string_refs"
+	emitTypeDepsDirective = "rules_py_emit_type_deps"
+)
+
+type settings struct {
+	roots          []string
+	skip           []string
+	bundlesPackage string
+	stringRefDirs  []string
+	modulesFile    string
+	emitTypeDeps   bool
+}
+
+type rulesPy struct {
+	once        sync.Once
+	result      *graph.Result
+	binaryMains map[string]bool
+	imported    map[string]bool
+	modules     map[string]string
+	unmapped    map[string]bool
+	unmappedM   sync.Mutex
+}
+
+// NewLanguage returns the rules_py Gazelle language.
+func NewLanguage() language.Language {
+	return &rulesPy{unmapped: map[string]bool{}}
+}
+
+func (*rulesPy) Name() string { return languageName }
+
+func (*rulesPy) RegisterFlags(*flag.FlagSet, string, *config.Config) {}
+
+func (*rulesPy) CheckFlags(*flag.FlagSet, *config.Config) error { return nil }
+
+func (*rulesPy) KnownDirectives() []string {
+	return []string{
+		rootsDirective,
+		skipDirective,
+		bundlesDirective,
+		modulesDirective,
+		stringsDirective,
+		emitTypeDepsDirective,
+	}
+}
+
+func (*rulesPy) Configure(c *config.Config, rel string, f *rule.File) {
+	s, ok := c.Exts[languageName].(*settings)
+	if !ok {
+		s = &settings{
+			roots:          []string{"."},
+			bundlesPackage: "bazel/lazy_bundles",
+		}
+		c.Exts[languageName] = s
+	}
+	if f == nil || rel != "" {
+		return
+	}
+	for _, d := range f.Directives {
+		switch d.Key {
+		case rootsDirective:
+			s.roots = splitList(d.Value)
+		case skipDirective:
+			s.skip = splitList(d.Value)
+		case stringsDirective:
+			s.stringRefDirs = splitList(d.Value)
+		case bundlesDirective:
+			s.bundlesPackage = strings.Trim(d.Value, "/")
+		case modulesDirective:
+			s.modulesFile = d.Value
+		case emitTypeDepsDirective:
+			v, err := strconv.ParseBool(strings.TrimSpace(d.Value))
+			if err != nil {
+				log.Fatalf("%s: invalid %s value %q: %v", languageName, emitTypeDepsDirective, d.Value, err)
+			}
+			s.emitTypeDeps = v
+		}
+	}
+}
+
+func splitList(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.Trim(strings.TrimSpace(p), "/"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+const testKind = "py_pytest_test"
+
+var mergeableAttrs = map[string]bool{
+	"srcs":      true,
+	"data":      true,
+	"deps":      true,
+	"lazy_deps": true,
+	"type_deps": true,
+	"imports":   true,
+}
+
+func (*rulesPy) Kinds() map[string]rule.KindInfo {
+	info := rule.KindInfo{
+		NonEmptyAttrs:  map[string]bool{"srcs": true, "deps": true},
+		MergeableAttrs: mergeableAttrs,
+	}
+	return map[string]rule.KindInfo{
+		"py_library": info,
+		testKind:     info,
+		"filegroup":  {NonEmptyAttrs: map[string]bool{"srcs": true}, MergeableAttrs: map[string]bool{"srcs": true}},
+	}
+}
+
+func (*rulesPy) Loads() []rule.LoadInfo {
+	return []rule.LoadInfo{{Name: "@rules_py//py:defs.bzl", Symbols: []string{"py_library", testKind}}}
+}
+
+func (*rulesPy) Fix(*config.Config, *rule.File) {}
+
+func (*rulesPy) Imports(*config.Config, *rule.Rule, *rule.File) []resolve.ImportSpec { return nil }
+
+func (*rulesPy) Embeds(*rule.Rule, label.Label) []label.Label { return nil }
+
+func (*rulesPy) Resolve(*config.Config, *resolve.RuleIndex, *repo.RemoteCache, *rule.Rule, interface{}, label.Label) {
+}
+
+func (l *rulesPy) analyze(c *config.Config, s *settings) {
+	l.once.Do(func() {
+		res, err := graph.Analyze(c.RepoRoot, graph.Config{
+			Roots:         s.roots,
+			Skip:          append(append([]string{}, s.skip...), s.bundlesPackage),
+			StringRefDirs: s.stringRefDirs,
+		})
+		if err != nil {
+			log.Fatalf("%s: %v", languageName, err)
+		}
+		l.result = res
+		l.binaryMains = findBinaryMains(c.RepoRoot, res)
+		l.imported = importedFiles(res)
+		l.modules = map[string]string{}
+		if s.modulesFile != "" {
+			data, err := os.ReadFile(filepath.Join(c.RepoRoot, s.modulesFile))
+			if err != nil {
+				log.Fatalf("%s: %v", languageName, err)
+			}
+			if err := json.Unmarshal(data, &l.modules); err != nil {
+				log.Fatalf("%s: %s: %v", languageName, s.modulesFile, err)
+			}
+		}
+	})
+}
+
+func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateResult {
+	s := args.Config.Exts[languageName].(*settings)
+	l.analyze(args.Config, s)
+	var res language.GenerateResult
+	if args.Rel == s.bundlesPackage {
+		current := map[string]bool{}
+		for _, b := range l.result.Bundles {
+			r := rule.NewRule("py_library", b.Name)
+			r.SetAttr("deps", l.labels(b.Members, args.Rel, s))
+			r.SetAttr("visibility", []string{"//visibility:public"})
+			res.Gen = append(res.Gen, r)
+			res.Imports = append(res.Imports, nil)
+			current[b.Name] = true
+		}
+		if args.File != nil {
+			for _, r := range args.File.Rules {
+				if r.Kind() == "py_library" && !current[r.Name()] {
+					res.Empty = append(res.Empty, rule.NewRule("py_library", r.Name()))
+				}
+			}
+		}
+		return res
+	}
+	generated := map[string]bool{}
+	for _, name := range args.RegularFiles {
+		if !strings.HasSuffix(name, ".py") {
+			continue
+		}
+		f := l.result.Files[path.Join(args.Rel, name)]
+		if f == nil {
+			continue
+		}
+		kind := "py_library"
+		if (strings.HasPrefix(name, "test_") || strings.HasSuffix(name, "_test.py")) && !l.imported[f.Path] {
+			kind = testKind
+		}
+		r := rule.NewRule(kind, l.libraryName(path.Join(args.Rel, name)))
+		r.SetAttr("srcs", []string{name})
+		var deps []string
+		deps = append(deps, l.labels(f.Deps, args.Rel, s)...)
+		deps = append(deps, l.thirdParty(f.ThirdParty, pyscan.TopLevel, pyscan.Deferred)...)
+		deps = append(deps, l.stringModules(f.StringModules)...)
+		if kind == testKind {
+			deps = append(deps, l.labels(f.LazyDeps, args.Rel, s)...)
+			deps = append(deps, l.thirdParty(map[string]pyscan.Kind{"pytest": pyscan.TopLevel}, pyscan.TopLevel)...)
+			deps = append(deps, l.labels(l.conftests(args.Rel), args.Rel, s)...)
+			deps = append(deps, l.labels(l.packageInits(args.Rel), args.Rel, s)...)
+		} else {
+			setNonEmpty(r, "lazy_deps", l.labels(f.LazyDeps, args.Rel, s))
+			if s.emitTypeDeps {
+				setNonEmpty(r, "type_deps", l.labels(f.TypeDeps, args.Rel, s))
+			}
+		}
+		setNonEmpty(r, "deps", dedupSorted(deps))
+		data := append([]string{}, f.Data...)
+		for _, pkg := range f.DataPackages {
+			data = append(data, "//"+pkg+":"+graph.DataGroup)
+		}
+		setNonEmpty(r, "data", data)
+		setNonEmpty(r, "imports", importsFor(args.Rel, s.roots))
+		if kind == "py_library" {
+			r.SetAttr("visibility", []string{"//visibility:public"})
+		}
+		res.Gen = append(res.Gen, r)
+		res.Imports = append(res.Imports, nil)
+		generated[kind+":"+r.Name()] = true
+	}
+	if files := l.result.Exports[args.Rel]; len(files) > 0 {
+		r := rule.NewRule("filegroup", graph.DataGroup)
+		r.SetAttr("srcs", files)
+		r.SetAttr("visibility", []string{"//visibility:public"})
+		res.Gen = append(res.Gen, r)
+		res.Imports = append(res.Imports, nil)
+		generated["filegroup:"+graph.DataGroup] = true
+	}
+	if args.File != nil {
+		for _, r := range args.File.Rules {
+			generatedKind := r.Kind() == "py_library" || r.Kind() == testKind || (r.Kind() == "filegroup" && r.Name() == graph.DataGroup)
+			if generatedKind && !generated[r.Kind()+":"+r.Name()] {
+				res.Empty = append(res.Empty, rule.NewRule(r.Kind(), r.Name()))
+			}
+		}
+	}
+	return res
+}
+
+func dedupSorted(values []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range values {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func setNonEmpty(r *rule.Rule, attr string, values []string) {
+	if len(values) > 0 {
+		r.SetAttr(attr, values)
+	}
+}
+
+func targetName(file string) string {
+	return strings.TrimSuffix(file, ".py")
+}
+
+func (l *rulesPy) libraryName(p string) string {
+	name := targetName(path.Base(p))
+	if l.binaryMains[p] {
+		name += "_lib"
+	}
+	return name
+}
+
+func importedFiles(res *graph.Result) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range res.Files {
+		for _, list := range [][]string{f.Deps, f.LazyDeps, f.TypeDeps} {
+			for _, e := range list {
+				out[e] = true
+			}
+		}
+	}
+	for _, b := range res.Bundles {
+		for _, m := range b.Members {
+			out[m] = true
+		}
+	}
+	return out
+}
+
+func findBinaryMains(root string, res *graph.Result) map[string]bool {
+	mains := map[string]bool{}
+	dirs := map[string]bool{}
+	for p := range res.Files {
+		dirs[graph.Dir(p)] = true
+	}
+	for dir := range dirs {
+		for _, name := range []string{"BUILD.bazel", "BUILD"} {
+			f, err := rule.LoadFile(filepath.Join(root, dir, name), dir)
+			if err != nil {
+				continue
+			}
+			for _, r := range f.Rules {
+				if r.Kind() != "py_binary" {
+					continue
+				}
+				main := r.AttrString("main")
+				if srcs := r.AttrStrings("srcs"); main == "" && len(srcs) == 1 {
+					main = srcs[0]
+				}
+				main = strings.TrimPrefix(main, ":")
+				if main != "" && !strings.HasPrefix(main, "//") {
+					mains[path.Join(dir, main)] = true
+				}
+			}
+			break
+		}
+	}
+	return mains
+}
+
+func (l *rulesPy) labels(entries []string, pkg string, s *settings) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		dir, name := s.bundlesPackage, e
+		if strings.HasSuffix(e, ".py") {
+			dir, name = graph.Dir(e), l.libraryName(e)
+		}
+		if dir == pkg {
+			out = append(out, ":"+name)
+		} else {
+			out = append(out, "//"+dir+":"+name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (l *rulesPy) thirdParty(modules map[string]pyscan.Kind, kinds ...pyscan.Kind) []string {
+	want := map[pyscan.Kind]bool{}
+	for _, k := range kinds {
+		want[k] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	for m, k := range modules {
+		if !want[k] {
+			continue
+		}
+		lbl, ok := l.moduleLabel(m)
+		if !ok {
+			l.unmappedM.Lock()
+			l.unmapped[m] = true
+			l.unmappedM.Unlock()
+			continue
+		}
+		if !seen[lbl] {
+			seen[lbl] = true
+			out = append(out, lbl)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (l *rulesPy) stringModules(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if lbl, ok := l.moduleLabel(n); ok {
+			out = append(out, lbl)
+		}
+	}
+	return out
+}
+
+func (l *rulesPy) conftests(pkg string) []string {
+	var out []string
+	for dir := pkg; ; dir = graph.Dir(dir) {
+		if _, ok := l.result.Files[path.Join(dir, "conftest.py")]; ok {
+			out = append(out, path.Join(dir, "conftest.py"))
+		}
+		if dir == "" {
+			return out
+		}
+	}
+}
+
+func (l *rulesPy) packageInits(pkg string) []string {
+	var out []string
+	for dir := pkg; ; dir = graph.Dir(dir) {
+		init := path.Join(dir, "__init__.py")
+		if _, ok := l.result.Files[init]; !ok {
+			return out
+		}
+		out = append(out, init)
+		if dir == "" {
+			return out
+		}
+	}
+}
+
+func (l *rulesPy) moduleLabel(module string) (string, bool) {
+	for m := module; m != ""; {
+		if lbl, ok := l.modules[m]; ok {
+			return lbl, true
+		}
+		i := strings.LastIndex(m, ".")
+		if i < 0 {
+			break
+		}
+		m = m[:i]
+	}
+	return "", false
+}
+
+func importsFor(pkg string, roots []string) []string {
+	var out []string
+	for _, root := range roots {
+		rootDir := root
+		if root == "." {
+			rootDir = ""
+		}
+		if rootDir != "" && pkg != rootDir && !strings.HasPrefix(pkg, rootDir+"/") {
+			continue
+		}
+		rel, err := filepath.Rel(filepath.FromSlash("/"+pkg), filepath.FromSlash("/"+rootDir))
+		if err != nil {
+			continue
+		}
+		out = append(out, filepath.ToSlash(rel))
+	}
+	return out
+}
+
+// UnmappedModules returns the third-party modules no label was found for, sorted.
+func (l *rulesPy) UnmappedModules() []string {
+	l.unmappedM.Lock()
+	defer l.unmappedM.Unlock()
+	out := make([]string, 0, len(l.unmapped))
+	for m := range l.unmapped {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}

@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "graph",
+    srcs = ["graph.go"],
+    embedsrcs = ["stdlib.txt"],
+    importpath = "github.com/xangcastle/gazelle_rules_py/graph",
+    visibility = ["//visibility:public"],
+    deps = ["//pyscan"],
+)
+
+go_test(
+    name = "graph_test",
+    srcs = ["graph_test.go"],
+    embed = [":graph"],
+)

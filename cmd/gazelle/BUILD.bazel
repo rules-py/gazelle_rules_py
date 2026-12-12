@@ -1,0 +1,13 @@
+load("@rules_go//go:def.bzl", "go_binary")
+
+go_binary(
+    name = "gazelle",
+    srcs = ["main.go"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//:gazelle_rules_py",
+        "@gazelle//v2/cmd/gazelle/update",
+        "@gazelle//v2/compat",
+        "@gazelle//v2/language",
+    ],
+)

@@ -1,0 +1,16 @@
+load("@gazelle//:def.bzl", "gazelle", "gazelle_binary")
+
+# gazelle:rules_py_roots .
+# gazelle:rules_py_bundles bazel/lazy_bundles
+# gazelle:rules_py_modules bazel/modules.json
+# gazelle:rules_py_string_refs settings
+
+gazelle_binary(
+    name = "gazelle_bin",
+    languages = ["@gazelle_rules_py"],
+)
+
+gazelle(
+    name = "gazelle",
+    gazelle = ":gazelle_bin",
+)

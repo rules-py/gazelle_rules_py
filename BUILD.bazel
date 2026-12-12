@@ -1,0 +1,31 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["go.mod"])
+
+go_library(
+    name = "gazelle_rules_py",
+    srcs = ["language.go"],
+    importpath = "github.com/xangcastle/gazelle_rules_py",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//graph",
+        "//pyscan",
+        "@gazelle//config",
+        "@gazelle//label",
+        "@gazelle//language",
+        "@gazelle//repo",
+        "@gazelle//resolve",
+        "@gazelle//rule",
+    ],
+)
+
+go_test(
+    name = "gazelle_rules_py_test",
+    srcs = ["language_test.go"],
+    embed = [":gazelle_rules_py"],
+    deps = [
+        "@gazelle//config",
+        "@gazelle//language",
+        "@gazelle//rule",
+    ],
+)
