@@ -289,3 +289,22 @@ func TestImportsResolveAgainstTheLongestOwnRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedRootWinsOverItsParentRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"apps/backend/__init__.py":         "",
+		"apps/backend/models.py":           "",
+		"apps/billing/backend/__init__.py": "",
+		"apps/billing/backend/models.py":   "",
+		"apps/billing/backend/views.py":    "from backend import models\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"apps", "apps/billing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apps/billing/backend/models.py"}
+	if got := res.Files["apps/billing/backend/views.py"].Deps; !reflect.DeepEqual(got, want) {
+		t.Errorf("apps/billing/backend/views.py: Deps = %v, want %v", got, want)
+	}
+}

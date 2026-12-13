@@ -103,13 +103,13 @@ func Analyze(root string, cfg Config) (*Result, error) {
 		f.Data, f.DataPackages = packageData(root, p, dataRefs[i], pyDirs, pkgCache, exports)
 		files[p] = f
 		g.add(p)
-		own := moduleNames(p, cfg.Roots)
+		own := ownPackage(p, cfg.Roots)
 		for _, imp := range scans[i] {
 			if imp.Kind == pyscan.StringRef {
 				if !imp.Patched && !underAny(p, cfg.StringRefDirs) {
 					continue
 				}
-				if target, ok := resolveString(imp.Module, p, own, index, cfg.Roots); ok {
+				if target, ok := resolveString(imp.Module, own, index, cfg.Roots); ok {
 					if target != p {
 						g.edge(p, target, pyscan.StringRef)
 					}
@@ -118,7 +118,7 @@ func Analyze(root string, cfg Config) (*Result, error) {
 				}
 				continue
 			}
-			target, ok := resolve(imp, p, own, index, cfg.Roots)
+			target, ok := resolve(imp, own, index, cfg.Roots)
 			if ok {
 				if target != p {
 					g.edge(p, target, imp.Kind)
@@ -284,28 +284,56 @@ func moduleIndex(paths, roots []string) map[string]map[string]string {
 	return index
 }
 
-func resolve(imp pyscan.Import, importer string, own []rootedName, index map[string]map[string]string, roots []string) (string, bool) {
-	if len(own) == 0 && imp.Level > 0 {
-		return "", false
-	}
-	module := imp.Module
-	prefer := "."
-	if len(own) > 0 {
-		prefer = own[0].root
-		if imp.Level > 0 {
-			base := strings.Split(own[0].name, ".")
-			if !strings.HasSuffix(importer, "__init__.py") {
-				base = base[:len(base)-1]
-			}
-			if imp.Level-1 > len(base) {
-				return "", false
-			}
-			base = base[:len(base)-(imp.Level-1)]
-			if module != "" {
-				base = append(base, module)
-			}
-			module = strings.Join(base, ".")
+type ownedPackage struct {
+	root     string
+	pkg      []string
+	pkgKnown bool
+}
+
+func ownPackage(p string, roots []string) ownedPackage {
+	own := ownedPackage{root: "."}
+	found := false
+	for _, root := range roots {
+		if root == "." {
+			found = true
+			continue
 		}
+		if strings.HasPrefix(p, root+"/") && (own.root == "." || len(root) > len(own.root)) {
+			own.root = root
+			found = true
+		}
+	}
+	if !found {
+		return own
+	}
+	dir := Dir(p)
+	if own.root != "." {
+		dir = strings.TrimPrefix(strings.TrimPrefix(dir, own.root), "/")
+	}
+	if dir == "" || dir == "." {
+		own.pkgKnown = true
+		return own
+	}
+	parts := strings.Split(dir, "/")
+	if allIdentifiers(parts) {
+		own.pkg = parts
+		own.pkgKnown = true
+	}
+	return own
+}
+
+func resolve(imp pyscan.Import, own ownedPackage, index map[string]map[string]string, roots []string) (string, bool) {
+	module := imp.Module
+	prefer := own.root
+	if imp.Level > 0 {
+		if !own.pkgKnown || imp.Level-1 > len(own.pkg) {
+			return "", false
+		}
+		base := append([]string{}, own.pkg[:len(own.pkg)-(imp.Level-1)]...)
+		if module != "" {
+			base = append(base, module)
+		}
+		module = strings.Join(base, ".")
 	}
 	lookup := func(name string) (string, bool) {
 		byRoot := index[name]
@@ -331,10 +359,10 @@ func resolve(imp pyscan.Import, importer string, own []rootedName, index map[str
 	return lookup(module)
 }
 
-func resolveString(name, importer string, own []rootedName, index map[string]map[string]string, roots []string) (string, bool) {
+func resolveString(name string, own ownedPackage, index map[string]map[string]string, roots []string) (string, bool) {
 	parts := strings.Split(name, ".")
 	for n := len(parts); n >= 2; n-- {
-		if target, ok := resolve(pyscan.Import{Module: strings.Join(parts[:n], ".")}, importer, own, index, roots); ok {
+		if target, ok := resolve(pyscan.Import{Module: strings.Join(parts[:n], ".")}, own, index, roots); ok {
 			return target, true
 		}
 	}
