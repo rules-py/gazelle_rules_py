@@ -259,3 +259,33 @@ func TestAnalyzePropagatesReadError(t *testing.T) {
 		t.Errorf("Analyze() error = nil, want read error")
 	}
 }
+
+func TestImportsResolveAgainstTheLongestOwnRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"svc_a/api/__init__.py":                        "",
+		"svc_a/api/models.py":                          "",
+		"svc_b/api/__init__.py":                        "",
+		"svc_b/api/models.py":                          "",
+		"svc_b/api/views.py":                           "from api import models\n",
+		"svc_b/api/migrations/__init__.py":             "",
+		"svc_b/api/migrations/0001_initial.py":         "from api import models\n",
+		"svc_b/api/management/__init__.py":             "",
+		"svc_b/api/management/commands/__init__.py":    "",
+		"svc_b/api/management/commands/send-report.py": "from ...models import Thing\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{".", "svc_a", "svc_b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"svc_b/api/models.py"}
+	for _, path := range []string{
+		"svc_b/api/views.py",
+		"svc_b/api/migrations/0001_initial.py",
+		"svc_b/api/management/commands/send-report.py",
+	} {
+		if got := res.Files[path].Deps; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: Deps = %v, want %v", path, got, want)
+		}
+	}
+}
