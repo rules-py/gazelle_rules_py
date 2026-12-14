@@ -1,0 +1,5 @@
+manifest:
+  modules_mapping:
+    pytest: pytest
+  pip_repository:
+    name: pypi
