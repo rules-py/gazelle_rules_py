@@ -5,6 +5,7 @@ go 1.24.12
 require (
 	github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-beta.3
 	github.com/bazelbuild/bazel-gazelle v0.55.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

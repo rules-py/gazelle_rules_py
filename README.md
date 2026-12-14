@@ -83,6 +83,16 @@ Map top-level or dotted third-party module names to their Bazel labels:
 }
 ```
 
+If you already generate a `gazelle_python.yaml` with rules_python's `modules_mapping`, point `rules_py_modules` at it instead. A `.yaml` or `.yml` file is read as that manifest: each module maps to `@<pip_repository.name>//<distribution>`, with the distribution normalized like the rules_python Gazelle plugin does by default (`snake_case`: lowercase, each run of `-`, `_` and `.` as one `_`).
+
+```yaml
+manifest:
+  modules_mapping:
+    yaml: pyyaml
+  pip_repository:
+    name: pypi
+```
+
 ### 4. Run Gazelle
 
 ```bash
@@ -100,7 +110,7 @@ Configure directives in the root `BUILD.bazel`:
 | `# gazelle:rules_py_shared_roots <dirs>` | (none) | Comma-separated roots, each listed in `rules_py_roots`, that every file may import from. When set, a file resolves imports only against the roots that contain it (`.` and parent roots included) and these, never against a sibling root, so one service cannot pick up another service's module of the same name. |
 | `# gazelle:rules_py_skip <dirs>` | (none) | Comma-separated directories or directory names to exclude from scanning. |
 | `# gazelle:rules_py_bundles <pkg>` | `bazel/lazy_bundles` | Bazel package where cycle bundle `py_library` targets are generated. |
-| `# gazelle:rules_py_modules <file>` | (none) | Repository-relative path to a JSON file mapping third-party module names to Bazel labels. |
+| `# gazelle:rules_py_modules <file>` | (none) | Repository-relative path to the third-party module map: a JSON file of module names to Bazel labels, or a rules_python `gazelle_python.yaml` (`.yaml`/`.yml`). |
 | `# gazelle:rules_py_string_refs <dirs>` | (none) | Comma-separated directories whose dotted string literals are resolved as lazy module references (for settings modules). `patch(...)` targets are resolved everywhere. |
 | `# gazelle:rules_py_emit_type_deps <bool>` | `false` | When `true`, emits `type_deps` on `py_library` targets for `TYPE_CHECKING` imports. Defaults to `false` because it requires `rules_py` with `type_deps` (`aspect-build/rules_py#1724`); `TYPE_CHECKING` imports are always excluded from `deps` and `lazy_deps`. |
 
@@ -124,6 +134,7 @@ bazel run //cmd/analyze -- --roots=. --skip=third_party --string-refs=settings /
 - Same-package and cross-package `__file__` data (`py_data` filegroup)
 - Ancestor `__init__.py` dependencies on tests
 - `pytest_plugins` loaded via `conftest.py`
+- Third-party labels from a rules_python `gazelle_python.yaml`
 - Two service roots kept apart by `rules_py_shared_roots`, with a shared `libs` root
 
 ```bash

@@ -14,11 +14,9 @@
 package gazelle_rules_py
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -209,13 +207,11 @@ func (l *rulesPy) analyze(c *config.Config, s *settings) {
 		l.imported = importedFiles(res)
 		l.modules = map[string]string{}
 		if s.modulesFile != "" {
-			data, err := os.ReadFile(filepath.Join(c.RepoRoot, s.modulesFile))
+			modules, err := loadModules(filepath.Join(c.RepoRoot, s.modulesFile))
 			if err != nil {
-				log.Fatalf("%s: %v", languageName, err)
-			}
-			if err := json.Unmarshal(data, &l.modules); err != nil {
 				log.Fatalf("%s: %s: %v", languageName, s.modulesFile, err)
 			}
+			l.modules = modules
 		}
 	})
 }

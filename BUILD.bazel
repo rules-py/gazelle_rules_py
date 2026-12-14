@@ -4,7 +4,10 @@ exports_files(["go.mod"])
 
 go_library(
     name = "gazelle_rules_py",
-    srcs = ["language.go"],
+    srcs = [
+        "language.go",
+        "modules.go",
+    ],
     importpath = "github.com/rules-py/gazelle_rules_py",
     visibility = ["//visibility:public"],
     deps = [
@@ -16,12 +19,16 @@ go_library(
         "@gazelle//repo",
         "@gazelle//resolve",
         "@gazelle//rule",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
 go_test(
     name = "gazelle_rules_py_test",
-    srcs = ["language_test.go"],
+    srcs = [
+        "language_test.go",
+        "modules_test.go",
+    ],
     embed = [":gazelle_rules_py"],
     deps = [
         "@gazelle//config",
