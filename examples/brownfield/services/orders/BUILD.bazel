@@ -1,5 +1,7 @@
 load("@rules_py//py:defs.bzl", "py_library")
 
+# gazelle:rules_py_package_library true
+
 py_library(
     name = "formatting",
     srcs = ["formatting.py"],
@@ -8,4 +10,10 @@ py_library(
         "../..",
     ],
     visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "orders",
+    visibility = ["//visibility:public"],
+    deps = [":formatting"],
 )

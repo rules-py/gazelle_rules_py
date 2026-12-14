@@ -102,7 +102,7 @@ bazel run //:gazelle -- -mode=diff
 
 ## Directives
 
-Configure directives in the root `BUILD.bazel`. All `rules_py_*` directives except `rules_py_extension` and `rules_py_generate_tests` configure the whole analysis and are an error in any other `BUILD` file.
+Configure directives in the root `BUILD.bazel`. All `rules_py_*` directives except `rules_py_extension`, `rules_py_generate_tests` and `rules_py_package_library` configure the whole analysis and are an error in any other `BUILD` file.
 
 | Directive | Default | Description |
 | --- | --- | --- |
@@ -115,6 +115,7 @@ Configure directives in the root `BUILD.bazel`. All `rules_py_*` directives exce
 | `# gazelle:rules_py_emit_type_deps <bool>` | `false` | When `true`, emits `type_deps` on `py_library` targets for `TYPE_CHECKING` imports. Defaults to `false` because it requires `rules_py` with `type_deps` (`aspect-build/rules_py#1724`); `TYPE_CHECKING` imports are always excluded from `deps` and `lazy_deps`. |
 | `# gazelle:rules_py_extension <enabled\|disabled>` | `enabled` | Turns the plugin off for a directory and the ones below it, in any `BUILD.bazel` or `BUILD`; a directory below can enable it again. Python files of a disabled directory are not scanned and its rules are left as they are, so an area can be adopted later. Imports into it resolve through `# gazelle:resolve py` or `rules_py_modules`, or are reported as unmapped. |
 | `# gazelle:rules_py_generate_tests <bool>` | `true` | In any `BUILD.bazel` or `BUILD`, for that directory and the ones below it. With `false`, `test_*.py` and `*_test.py` are emitted as `py_library` instead of `py_pytest_test`, for packages whose tests run from a hand-written target. A hand-written `py_test` or `py_pytest_test` there is left as it is, unless a `py_pytest_test` is named after a test file (`test_foo` for `test_foo.py`), which is taken as generated and removed. As a `py_library`, a test file no longer gets `pytest`, the ancestor `conftest.py` and `__init__.py` libraries, or its lazy deps in `deps`: the hand-written target has to bring them. |
+| `# gazelle:rules_py_package_library <bool>` | `false` | In any `BUILD.bazel` or `BUILD`, for that directory and the ones below it. With `true`, each directory with Python files (the root excepted) also gets `py_library(name = "<dir>")` whose `deps` are the libraries of its own files, leaving out `test_*.py`, `*_test.py` and `conftest.py`; subdirectories have their own. A file named `<dir>.py` then gets the library `<dir>_lib`, everywhere it is referenced, and having `<dir>_lib.py` too is an error. |
 | `# gazelle:resolve py <module> <label>` | (none) | Standard Gazelle override, honored in the `BUILD.bazel` where it appears and below. When a file imports `<module>` or a submodule of it, the dep is `<label>`, ahead of the first-party graph and the third-party map. The label goes where the import would: `deps`, `lazy_deps` for a deferred import, `type_deps` for a `TYPE_CHECKING` one. The import graph, cycles and bundles stay the same: only the emitted label changes, so a bundle the overridden module belongs to, and the `lazy_deps` reached through it, are kept. Relative imports are never overridden. |
 
 ## CLI tools
@@ -138,6 +139,7 @@ bazel run //cmd/analyze -- --roots=. --skip=third_party --string-refs=settings /
 - Ancestor `__init__.py` dependencies on tests
 - `pytest_plugins` loaded via `conftest.py`
 - A package with `# gazelle:rules_py_generate_tests false` whose test runs from a hand-written `py_test`
+- Package libraries (`py_library` named after the directory) with `# gazelle:rules_py_package_library true`
 - A `# gazelle:resolve py` pointing an import at a hand-written target in an area turned off with `# gazelle:rules_py_extension disabled`
 - Third-party labels from a rules_python `gazelle_python.yaml`
 - Two service roots kept apart by `rules_py_shared_roots`, with a shared `libs` root

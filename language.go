@@ -16,6 +16,7 @@
 //
 //	# gazelle:rules_py_extension disabled              leave the area out of the graph and its rules alone
 //	# gazelle:rules_py_generate_tests false            emit test files as py_library
+//	# gazelle:rules_py_package_library true            add a py_library named after each directory
 package gazelle_rules_py
 
 import (
@@ -96,6 +97,7 @@ func (*rulesPy) KnownDirectives() []string {
 		emitTypeDepsDirective,
 		graph.ExtensionDirective,
 		generateTestsDirective,
+		graph.PackageLibraryDirective,
 	}
 }
 
@@ -251,6 +253,9 @@ func (l *rulesPy) analyze(c *config.Config, s *settings) {
 			log.Fatalf("%s: %v", languageName, err)
 		}
 		l.result = res
+		if err := checkPackageLibraryNames(res); err != nil {
+			log.Fatalf("%s: %v", languageName, err)
+		}
 		l.binaryMains = findBinaryMains(c.RepoRoot, res)
 		l.imported = importedFiles(res)
 		l.modules = map[string]string{}
@@ -339,6 +344,22 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		res.Imports = append(res.Imports, nil)
 		generated[kind+":"+r.Name()] = true
 	}
+	if name := packageLibraryName(l.result, args.Rel); name != "" {
+		var members []string
+		for _, file := range args.RegularFiles {
+			if _, ok := l.result.Files[path.Join(args.Rel, file)]; ok && isPackageLibraryMember(file) {
+				members = append(members, ":"+l.libraryName(path.Join(args.Rel, file)))
+			}
+		}
+		if len(members) > 0 {
+			r := rule.NewRule("py_library", name)
+			r.SetAttr("deps", dedupSorted(members))
+			r.SetAttr("visibility", []string{"//visibility:public"})
+			res.Gen = append(res.Gen, r)
+			res.Imports = append(res.Imports, nil)
+			generated["py_library:"+name] = true
+		}
+	}
 	if files := l.result.Exports[args.Rel]; len(files) > 0 {
 		r := rule.NewRule("filegroup", graph.DataGroup)
 		r.SetAttr("srcs", files)
@@ -394,10 +415,45 @@ func targetName(file string) string {
 
 func (l *rulesPy) libraryName(p string) string {
 	name := targetName(path.Base(p))
-	if l.binaryMains[p] {
+	if l.binaryMains[p] || name == packageLibraryName(l.result, graph.Dir(p)) {
 		name += "_lib"
 	}
 	return name
+}
+
+// packageLibraryName is the name of the py_library a directory gets over its files when
+// rules_py_package_library is true there, or "" when it gets none. The root has no name to
+// give it, so it never gets one.
+func packageLibraryName(res *graph.Result, dir string) string {
+	if dir == "" || !res.PackageLibraries[dir] {
+		return ""
+	}
+	return path.Base(dir)
+}
+
+// checkPackageLibraryNames fails when a directory with a package library has both <dir>.py,
+// whose library becomes <dir>_lib, and <dir>_lib.py, rather than inventing another suffix.
+func checkPackageLibraryNames(res *graph.Result) error {
+	var conflicts []string
+	for p := range res.Files {
+		dir := graph.Dir(p)
+		name := packageLibraryName(res, dir)
+		if name == "" || path.Base(p) != name+"_lib.py" {
+			continue
+		}
+		if _, ok := res.Files[path.Join(dir, name+".py")]; ok {
+			conflicts = append(conflicts, fmt.Sprintf("%s and %s both want the py_library %s_lib", path.Join(dir, name+".py"), p, name))
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	sort.Strings(conflicts)
+	return fmt.Errorf("%s: %s", graph.PackageLibraryDirective, strings.Join(conflicts, "; "))
+}
+
+func isPackageLibraryMember(name string) bool {
+	return strings.HasSuffix(name, ".py") && !isTestFile(name) && name != "conftest.py"
 }
 
 func importedFiles(res *graph.Result) map[string]bool {

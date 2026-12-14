@@ -1,5 +1,7 @@
 load("@rules_py//py:defs.bzl", "py_library")
 
+# gazelle:rules_py_package_library true
+
 py_library(
     name = "__init__",
     srcs = ["__init__.py"],
@@ -12,4 +14,13 @@ py_library(
     srcs = ["formatter.py"],
     imports = ["../.."],
     visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "plugin",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":__init__",
+        ":formatter",
+    ],
 )
