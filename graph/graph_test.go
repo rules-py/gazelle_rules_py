@@ -259,3 +259,85 @@ func TestAnalyzePropagatesReadError(t *testing.T) {
 		t.Errorf("Analyze() error = nil, want read error")
 	}
 }
+
+func TestImportsResolveAgainstTheLongestOwnRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"svc_a/api/__init__.py":                        "",
+		"svc_a/api/models.py":                          "",
+		"svc_b/api/__init__.py":                        "",
+		"svc_b/api/models.py":                          "",
+		"svc_b/api/views.py":                           "from api import models\n",
+		"svc_b/api/migrations/__init__.py":             "",
+		"svc_b/api/migrations/0001_initial.py":         "from api import models\n",
+		"svc_b/api/management/__init__.py":             "",
+		"svc_b/api/management/commands/__init__.py":    "",
+		"svc_b/api/management/commands/send-report.py": "from ...models import Thing\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{".", "svc_a", "svc_b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"svc_b/api/models.py"}
+	for _, path := range []string{
+		"svc_b/api/views.py",
+		"svc_b/api/migrations/0001_initial.py",
+		"svc_b/api/management/commands/send-report.py",
+	} {
+		if got := res.Files[path].Deps; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: Deps = %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestNestedRootWinsOverItsParentRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"apps/backend/__init__.py":         "",
+		"apps/backend/models.py":           "",
+		"apps/billing/backend/__init__.py": "",
+		"apps/billing/backend/models.py":   "",
+		"apps/billing/backend/views.py":    "from backend import models\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"apps", "apps/billing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apps/billing/backend/models.py"}
+	if got := res.Files["apps/billing/backend/views.py"].Deps; !reflect.DeepEqual(got, want) {
+		t.Errorf("apps/billing/backend/views.py: Deps = %v, want %v", got, want)
+	}
+}
+
+func TestFileOutsideEveryRootStillResolvesAbsoluteImports(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"svc/lib/__init__.py": "",
+		"svc/lib/util.py":     "",
+		"tools/absolute.py":   "from lib import util\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"svc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := res.Files["tools/absolute.py"].Deps, []string{"svc/lib/util.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("tools/absolute.py: Deps = %v, want %v", got, want)
+	}
+}
+
+func TestRelativeImportsFromANonIdentifierDirectoryStayUnresolved(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"svc/lib/__init__.py":  "",
+		"svc/lib/util.py":      "",
+		"svc/api-v2/models.py": "",
+		"svc/api-v2/views.py":  "from .models import Thing\nfrom lib import util\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"svc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := res.Files["svc/api-v2/views.py"].Deps, []string{"svc/lib/util.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("svc/api-v2/views.py: Deps = %v, want %v", got, want)
+	}
+}
