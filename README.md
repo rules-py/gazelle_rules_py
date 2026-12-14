@@ -124,6 +124,7 @@ bazel run //cmd/analyze -- --roots=. --skip=third_party --string-refs=settings /
 - Same-package and cross-package `__file__` data (`py_data` filegroup)
 - Ancestor `__init__.py` dependencies on tests
 - `pytest_plugins` loaded via `conftest.py`
+- Two service roots kept apart by `rules_py_shared_roots`, with a shared `libs` root
 
 ```bash
 cd examples/brownfield

@@ -373,3 +373,36 @@ func TestSharedRootMustBeARoot(t *testing.T) {
 		t.Errorf("Analyze() error = nil, want an error for a shared root that is not a root")
 	}
 }
+
+func TestSharedRootsApplyToStringRefsAndKeepRelativeImports(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"libs/common/__init__.py":           "",
+		"libs/common/tasks.py":              "",
+		"apps/orders/notify/__init__.py":    "",
+		"apps/orders/notify/email.py":       "",
+		"apps/billing/invoices/__init__.py": "",
+		"apps/billing/invoices/models.py":   "",
+		"apps/billing/invoices/views.py":    "from .models import Invoice\n",
+		"apps/billing/settings/conf.py":     "TASKS = 'common.tasks'\nMAILER = 'notify.email'\n",
+	})
+	res, err := Analyze(root, Config{
+		Roots:         []string{"apps/orders", "apps/billing", "libs"},
+		SharedRoots:   []string{"libs"},
+		StringRefDirs: []string{"apps/billing/settings"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := "apps/billing/invoices/views.py"
+	if got, want := res.Files[views].Deps, []string{"apps/billing/invoices/models.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: Deps = %v, want %v", views, got, want)
+	}
+	conf := res.Files["apps/billing/settings/conf.py"]
+	if got, want := conf.LazyDeps, []string{"libs/common/tasks.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("conf.py: LazyDeps = %v, want %v", got, want)
+	}
+	if got, want := conf.StringModules, []string{"notify.email"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("conf.py: StringModules = %v, want %v", got, want)
+	}
+}
