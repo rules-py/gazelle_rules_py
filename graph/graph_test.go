@@ -308,3 +308,68 @@ func TestNestedRootWinsOverItsParentRoot(t *testing.T) {
 		t.Errorf("apps/billing/backend/views.py: Deps = %v, want %v", got, want)
 	}
 }
+
+func TestSharedRootsKeepSiblingRootsApart(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"libs/common/__init__.py":           "",
+		"apps/orders/notify/__init__.py":    "",
+		"apps/orders/notify/email.py":       "",
+		"apps/billing/invoices/__init__.py": "",
+		"apps/billing/invoices/views.py":    "from notify import email\nfrom common import x\n",
+		"apps/billing/reports/main.py":      "import invoices.views\n",
+	})
+	cfg := Config{Roots: []string{"apps/orders", "apps/billing", "libs"}}
+	res, err := Analyze(root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := "apps/billing/invoices/views.py"
+	if got, want := res.Files[views].Deps, []string{"apps/orders/notify/email.py", "libs/common/__init__.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("without shared roots, %s: Deps = %v, want %v", views, got, want)
+	}
+
+	cfg.SharedRoots = []string{"libs"}
+	res, err = Analyze(root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := res.Files[views].Deps, []string{"libs/common/__init__.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("with shared roots, %s: Deps = %v, want %v", views, got, want)
+	}
+	if _, ok := res.Files[views].ThirdParty["notify.email"]; !ok {
+		t.Errorf("with shared roots, %s: ThirdParty = %v, want notify.email unresolved", views, res.Files[views].ThirdParty)
+	}
+	main := "apps/billing/reports/main.py"
+	if got, want := res.Files[main].Deps, []string{views}; !reflect.DeepEqual(got, want) {
+		t.Errorf("with shared roots, %s: Deps = %v, want %v", main, got, want)
+	}
+}
+
+func TestSharedRootsIncludeTheRootsAboveTheOwnRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"toolkit/__init__.py":   "",
+		"apps/core/__init__.py": "",
+		"apps/billing/views.py": "import toolkit\nimport core\n",
+	})
+	res, err := Analyze(root, Config{
+		Roots:       []string{".", "apps", "apps/billing", "libs"},
+		SharedRoots: []string{"libs"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apps/core/__init__.py", "toolkit/__init__.py"}
+	if got := res.Files["apps/billing/views.py"].Deps; !reflect.DeepEqual(got, want) {
+		t.Errorf("apps/billing/views.py: Deps = %v, want %v", got, want)
+	}
+}
+
+func TestSharedRootMustBeARoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"a.py": ""})
+	if _, err := Analyze(root, Config{Roots: []string{"."}, SharedRoots: []string{"libs"}}); err == nil {
+		t.Errorf("Analyze() error = nil, want an error for a shared root that is not a root")
+	}
+}

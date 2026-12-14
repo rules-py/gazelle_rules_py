@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +36,9 @@ type Config struct {
 	// StringRefDirs lists directories, relative to the repository root, whose dotted strings
 	// name modules, as in settings packages. `patch(...)` targets count anywhere.
 	StringRefDirs []string
+	// SharedRoots, when set, isolates the roots from each other: a file resolves imports only
+	// against the roots that contain it and these. Each must be one of Roots.
+	SharedRoots []string
 }
 
 // File is the analysis of one Python file.
@@ -75,6 +79,11 @@ const DataGroup = "py_data"
 
 // Analyze scans every Python file under root and computes its dependencies.
 func Analyze(root string, cfg Config) (*Result, error) {
+	for _, shared := range cfg.SharedRoots {
+		if !slices.Contains(cfg.Roots, shared) {
+			return nil, fmt.Errorf("shared root %q is not one of the roots %v", shared, cfg.Roots)
+		}
+	}
 	paths, err := pythonFiles(root, cfg.Skip)
 	if err != nil {
 		return nil, err
@@ -104,12 +113,13 @@ func Analyze(root string, cfg Config) (*Result, error) {
 		files[p] = f
 		g.add(p)
 		own := ownPackage(p, cfg.Roots)
+		search := searchRoots(own.root, cfg)
 		for _, imp := range scans[i] {
 			if imp.Kind == pyscan.StringRef {
 				if !imp.Patched && !underAny(p, cfg.StringRefDirs) {
 					continue
 				}
-				if target, ok := resolveString(imp.Module, own, index, cfg.Roots); ok {
+				if target, ok := resolveString(imp.Module, own, index, search); ok {
 					if target != p {
 						g.edge(p, target, pyscan.StringRef)
 					}
@@ -118,7 +128,7 @@ func Analyze(root string, cfg Config) (*Result, error) {
 				}
 				continue
 			}
-			target, ok := resolve(imp, own, index, cfg.Roots)
+			target, ok := resolve(imp, own, index, search)
 			if ok {
 				if target != p {
 					g.edge(p, target, imp.Kind)
@@ -320,6 +330,21 @@ func ownPackage(p string, roots []string) ownedPackage {
 		own.pkgKnown = true
 	}
 	return own
+}
+
+// searchRoots returns the roots a file under ownRoot resolves imports against, in sys.path
+// order: all of them, or with SharedRoots only the roots that contain ownRoot and the shared ones.
+func searchRoots(ownRoot string, cfg Config) []string {
+	if len(cfg.SharedRoots) == 0 {
+		return cfg.Roots
+	}
+	var search []string
+	for _, r := range cfg.Roots {
+		if r == "." || r == ownRoot || strings.HasPrefix(ownRoot, r+"/") || slices.Contains(cfg.SharedRoots, r) {
+			search = append(search, r)
+		}
+	}
+	return search
 }
 
 func resolve(imp pyscan.Import, own ownedPackage, index map[string]map[string]string, roots []string) (string, bool) {

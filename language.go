@@ -5,6 +5,7 @@
 // Directives, set in the root BUILD file:
 //
 //	# gazelle:rules_py_roots .,libs                    import roots, in sys.path order
+//	# gazelle:rules_py_shared_roots libs               isolate roots, sharing only these
 //	# gazelle:rules_py_skip third_party,tmp            directories that are not analyzed
 //	# gazelle:rules_py_bundles bazel/lazy_bundles      package of the cycle bundles
 //	# gazelle:rules_py_modules bazel/modules.json      third-party module to label map
@@ -40,6 +41,7 @@ const languageName = "rules_py"
 
 const (
 	rootsDirective        = "rules_py_roots"
+	sharedRootsDirective  = "rules_py_shared_roots"
 	skipDirective         = "rules_py_skip"
 	bundlesDirective      = "rules_py_bundles"
 	modulesDirective      = "rules_py_modules"
@@ -49,6 +51,7 @@ const (
 
 type settings struct {
 	roots          []string
+	sharedRoots    []string
 	skip           []string
 	bundlesPackage string
 	stringRefDirs  []string
@@ -80,6 +83,7 @@ func (*rulesPy) CheckFlags(*flag.FlagSet, *config.Config) error { return nil }
 func (*rulesPy) KnownDirectives() []string {
 	return []string{
 		rootsDirective,
+		sharedRootsDirective,
 		skipDirective,
 		bundlesDirective,
 		modulesDirective,
@@ -115,6 +119,12 @@ func applyDirective(s *settings, key, value string) error {
 			return fmt.Errorf("%s must list at least one root", rootsDirective)
 		}
 		s.roots = roots
+	case sharedRootsDirective:
+		shared := splitList(value)
+		if len(shared) == 0 {
+			return fmt.Errorf("%s must list at least one root", sharedRootsDirective)
+		}
+		s.sharedRoots = shared
 	case skipDirective:
 		s.skip = splitList(value)
 	case stringsDirective:
@@ -187,6 +197,7 @@ func (l *rulesPy) analyze(c *config.Config, s *settings) {
 	l.once.Do(func() {
 		res, err := graph.Analyze(c.RepoRoot, graph.Config{
 			Roots:         s.roots,
+			SharedRoots:   s.sharedRoots,
 			Skip:          append(append([]string{}, s.skip...), s.bundlesPackage),
 			StringRefDirs: s.stringRefDirs,
 		})
