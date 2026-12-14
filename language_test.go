@@ -96,6 +96,8 @@ func TestDirectiveValidation(t *testing.T) {
 	}{
 		{rootsDirective, ""},
 		{rootsDirective, " , / "},
+		{sharedRootsDirective, ""},
+		{sharedRootsDirective, " , "},
 		{bundlesDirective, ""},
 		{bundlesDirective, "/"},
 		{bundlesDirective, "  ///  "},

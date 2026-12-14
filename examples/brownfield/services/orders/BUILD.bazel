@@ -1,0 +1,11 @@
+load("@rules_py//py:defs.bzl", "py_library")
+
+py_library(
+    name = "formatting",
+    srcs = ["formatting.py"],
+    imports = [
+        ".",
+        "../..",
+    ],
+    visibility = ["//visibility:public"],
+)

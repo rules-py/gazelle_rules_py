@@ -97,6 +97,7 @@ Configure directives in the root `BUILD.bazel`:
 | Directive | Default | Description |
 | --- | --- | --- |
 | `# gazelle:rules_py_roots <dirs>` | `.` | Comma-separated first-party import roots relative to the repository root, in `sys.path` order. A file resolves absolute imports against the longest root that contains it first, then the others in this order; relative imports climb from its directory below that root, whatever the file is named. |
+| `# gazelle:rules_py_shared_roots <dirs>` | (none) | Comma-separated roots, each listed in `rules_py_roots`, that every file may import from. When set, a file resolves imports only against the roots that contain it (`.` and parent roots included) and these, never against a sibling root, so one service cannot pick up another service's module of the same name. |
 | `# gazelle:rules_py_skip <dirs>` | (none) | Comma-separated directories or directory names to exclude from scanning. |
 | `# gazelle:rules_py_bundles <pkg>` | `bazel/lazy_bundles` | Bazel package where cycle bundle `py_library` targets are generated. |
 | `# gazelle:rules_py_modules <file>` | (none) | Repository-relative path to a JSON file mapping third-party module names to Bazel labels. |
@@ -123,6 +124,7 @@ bazel run //cmd/analyze -- --roots=. --skip=third_party --string-refs=settings /
 - Same-package and cross-package `__file__` data (`py_data` filegroup)
 - Ancestor `__init__.py` dependencies on tests
 - `pytest_plugins` loaded via `conftest.py`
+- Two service roots kept apart by `rules_py_shared_roots`, with a shared `libs` root
 
 ```bash
 cd examples/brownfield
