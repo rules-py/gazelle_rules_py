@@ -28,11 +28,13 @@ go_test(
     srcs = [
         "language_test.go",
         "modules_test.go",
+        "resolve_test.go",
     ],
     embed = [":gazelle_rules_py"],
     deps = [
         "@gazelle//config",
         "@gazelle//language",
+        "@gazelle//resolve",
         "@gazelle//rule",
     ],
 )
