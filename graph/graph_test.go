@@ -406,3 +406,36 @@ func TestSharedRootsApplyToStringRefsAndKeepRelativeImports(t *testing.T) {
 		t.Errorf("conf.py: StringModules = %v, want %v", got, want)
 	}
 }
+
+func TestFileOutsideEveryRootStillResolvesAbsoluteImports(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"svc/lib/__init__.py": "",
+		"svc/lib/util.py":     "",
+		"tools/absolute.py":   "from lib import util\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"svc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := res.Files["tools/absolute.py"].Deps, []string{"svc/lib/util.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("tools/absolute.py: Deps = %v, want %v", got, want)
+	}
+}
+
+func TestRelativeImportsFromANonIdentifierDirectoryStayUnresolved(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"svc/lib/__init__.py":  "",
+		"svc/lib/util.py":      "",
+		"svc/api-v2/models.py": "",
+		"svc/api-v2/views.py":  "from .models import Thing\nfrom lib import util\n",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"svc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := res.Files["svc/api-v2/views.py"].Deps, []string{"svc/lib/util.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("svc/api-v2/views.py: Deps = %v, want %v", got, want)
+	}
+}
