@@ -439,3 +439,65 @@ func TestRelativeImportsFromANonIdentifierDirectoryStayUnresolved(t *testing.T) 
 		t.Errorf("svc/api-v2/views.py: Deps = %v, want %v", got, want)
 	}
 }
+
+func TestDisabledDirectoryLeavesTheGraph(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"legacy/BUILD.bazel":   "# gazelle:rules_py_extension disabled\n",
+		"legacy/__init__.py":   "",
+		"legacy/a.py":          "",
+		"legacy/sub/b.py":      "",
+		"app/main.py":          "import legacy.a\n",
+		"tools/build/setup.py": "",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"legacy/__init__.py", "legacy/a.py", "legacy/sub/b.py"} {
+		if _, ok := res.Files[p]; ok {
+			t.Errorf("%s is in the graph, want it left out", p)
+		}
+	}
+	if !res.Disabled["legacy"] || !res.Disabled["legacy/sub"] || res.Disabled["app"] || res.Disabled[""] {
+		t.Errorf("Disabled = %v, want legacy and legacy/sub only", res.Disabled)
+	}
+	if _, ok := res.Files["app/main.py"].ThirdParty["legacy.a"]; !ok {
+		t.Errorf("app/main.py: ThirdParty = %v, want legacy.a unresolved", res.Files["app/main.py"].ThirdParty)
+	}
+	if _, ok := res.Files["tools/build/setup.py"]; !ok {
+		t.Errorf("tools/build/setup.py is missing: a directory named build is not a BUILD file")
+	}
+}
+
+func TestDirectoryBelowADisabledOneCanEnableItAgain(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"legacy/BUILD":           "# gazelle:rules_py_extension enabled\n# gazelle:rules_py_extension disabled\n",
+		"legacy/a.py":            "",
+		"legacy/new/BUILD.bazel": "# gazelle:rules_py_extension enabled\n",
+		"legacy/new/c.py":        "",
+		"legacy/new/deep/d.py":   "",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := res.Files["legacy/a.py"]; ok {
+		t.Errorf("legacy/a.py is in the graph, want the last directive of legacy/BUILD to win")
+	}
+	for _, p := range []string{"legacy/new/c.py", "legacy/new/deep/d.py"} {
+		if _, ok := res.Files[p]; !ok {
+			t.Errorf("%s is missing from the graph", p)
+		}
+	}
+}
+
+func TestInvalidExtensionValueNamesTheFile(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"legacy/BUILD.bazel": "# gazelle:rules_py_extension off\n"})
+	_, err := Analyze(root, Config{Roots: []string{"."}})
+	if err == nil || !strings.Contains(err.Error(), "legacy/BUILD.bazel") || !strings.Contains(err.Error(), `"off"`) {
+		t.Errorf("Analyze error = %v, want one naming legacy/BUILD.bazel and \"off\"", err)
+	}
+}
