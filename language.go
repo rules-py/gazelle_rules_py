@@ -254,19 +254,23 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		}
 		r := rule.NewRule(kind, l.libraryName(path.Join(args.Rel, name)))
 		r.SetAttr("srcs", []string{name})
+		ov := overriddenImports(args.Config, args.Rel, f.Resolved)
 		var deps []string
-		deps = append(deps, l.labels(f.Deps, args.Rel, s)...)
-		deps = append(deps, l.thirdParty(f.ThirdParty, pyscan.TopLevel, pyscan.Deferred)...)
-		deps = append(deps, l.stringModules(f.StringModules)...)
+		deps = append(deps, l.labels(ov.without(f.Deps), args.Rel, s)...)
+		deps = append(deps, ov.labels[pyscan.TopLevel]...)
+		deps = append(deps, ov.labels[pyscan.Deferred]...)
+		deps = append(deps, l.thirdParty(args.Config, args.Rel, f.ThirdParty, pyscan.TopLevel, pyscan.Deferred)...)
+		deps = append(deps, l.stringModules(args.Config, args.Rel, f.StringModules)...)
 		if kind == testKind {
-			deps = append(deps, l.labels(f.LazyDeps, args.Rel, s)...)
-			deps = append(deps, l.thirdParty(map[string]pyscan.Kind{"pytest": pyscan.TopLevel}, pyscan.TopLevel)...)
+			deps = append(deps, l.labels(ov.without(f.LazyDeps), args.Rel, s)...)
+			deps = append(deps, l.thirdParty(args.Config, args.Rel, map[string]pyscan.Kind{"pytest": pyscan.TopLevel}, pyscan.TopLevel)...)
 			deps = append(deps, l.labels(l.conftests(args.Rel), args.Rel, s)...)
 			deps = append(deps, l.labels(l.packageInits(args.Rel), args.Rel, s)...)
 		} else {
-			setNonEmpty(r, "lazy_deps", l.labels(f.LazyDeps, args.Rel, s))
+			setNonEmpty(r, "lazy_deps", l.labels(ov.without(f.LazyDeps), args.Rel, s))
 			if s.emitTypeDeps {
-				typeDeps := append(l.labels(f.TypeDeps, args.Rel, s), l.thirdParty(f.ThirdParty, pyscan.TypeOnly)...)
+				typeDeps := append(l.labels(ov.without(f.TypeDeps), args.Rel, s), ov.labels[pyscan.TypeOnly]...)
+				typeDeps = append(typeDeps, l.thirdParty(args.Config, args.Rel, f.ThirdParty, pyscan.TypeOnly)...)
 				setNonEmpty(r, "type_deps", dedupSorted(typeDeps))
 			}
 		}
@@ -399,7 +403,7 @@ func (l *rulesPy) labels(entries []string, pkg string, s *settings) []string {
 	return out
 }
 
-func (l *rulesPy) thirdParty(modules map[string]pyscan.Kind, kinds ...pyscan.Kind) []string {
+func (l *rulesPy) thirdParty(c *config.Config, pkg string, modules map[string]pyscan.Kind, kinds ...pyscan.Kind) []string {
 	want := map[pyscan.Kind]bool{}
 	for _, k := range kinds {
 		want[k] = true
@@ -410,7 +414,7 @@ func (l *rulesPy) thirdParty(modules map[string]pyscan.Kind, kinds ...pyscan.Kin
 		if !want[k] {
 			continue
 		}
-		lbl, ok := l.moduleLabel(m)
+		lbl, ok := l.thirdPartyLabel(c, pkg, m)
 		if !ok {
 			l.unmappedM.Lock()
 			l.unmapped[m] = true
@@ -426,10 +430,10 @@ func (l *rulesPy) thirdParty(modules map[string]pyscan.Kind, kinds ...pyscan.Kin
 	return out
 }
 
-func (l *rulesPy) stringModules(names []string) []string {
+func (l *rulesPy) stringModules(c *config.Config, pkg string, names []string) []string {
 	var out []string
 	for _, n := range names {
-		if lbl, ok := l.moduleLabel(n); ok {
+		if lbl, ok := l.thirdPartyLabel(c, pkg, n); ok {
 			out = append(out, lbl)
 		}
 	}
@@ -460,6 +464,74 @@ func (l *rulesPy) packageInits(pkg string) []string {
 			return out
 		}
 	}
+}
+
+func (l *rulesPy) thirdPartyLabel(c *config.Config, pkg, module string) (string, bool) {
+	if lbl, ok := resolveOverride(c, pkg, module); ok {
+		return lbl, true
+	}
+	return l.moduleLabel(module)
+}
+
+// resolveOverride returns the label of the `# gazelle:resolve py` directive that applies to
+// module, or to its closest parent module, as seen from pkg.
+func resolveOverride(c *config.Config, pkg, module string) (string, bool) {
+	for m := module; m != ""; m = parentModule(m) {
+		if lbl, ok := resolve.FindRuleWithOverride(c, resolve.ImportSpec{Lang: "py", Imp: m}, "py"); ok {
+			return lbl.Rel(c.RepoName, pkg).String(), true
+		}
+	}
+	return "", false
+}
+
+func parentModule(m string) string {
+	if i := strings.LastIndex(m, "."); i >= 0 {
+		return m[:i]
+	}
+	return ""
+}
+
+// importOverrides are the first-party imports of a file that a `# gazelle:resolve py`
+// directive points elsewhere.
+type importOverrides struct {
+	labels  map[pyscan.Kind][]string
+	dropped map[string]bool
+}
+
+// overriddenImports applies the resolve directives to the resolved imports of a file. A
+// target is dropped only when every import that reached it was overridden.
+func overriddenImports(c *config.Config, pkg string, resolved []graph.ResolvedImport) importOverrides {
+	ov := importOverrides{labels: map[pyscan.Kind][]string{}, dropped: map[string]bool{}}
+	kept := map[string]bool{}
+	for _, imp := range resolved {
+		lbl, ok := "", false
+		if imp.Module != "" {
+			lbl, ok = resolveOverride(c, pkg, imp.Module)
+		}
+		if !ok {
+			kept[imp.Target] = true
+			continue
+		}
+		ov.labels[imp.Kind] = append(ov.labels[imp.Kind], lbl)
+		ov.dropped[imp.Target] = true
+	}
+	for target := range kept {
+		delete(ov.dropped, target)
+	}
+	return ov
+}
+
+func (ov importOverrides) without(entries []string) []string {
+	if len(ov.dropped) == 0 {
+		return entries
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !ov.dropped[e] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (l *rulesPy) moduleLabel(module string) (string, bool) {

@@ -56,6 +56,19 @@ type File struct {
 	// Data are the files of the same package that the file opens through `__file__`, relative to
 	// the package, and the packages whose DataGroup holds the ones of other packages, sorted.
 	Data, DataPackages []string
+	// Resolved lists every import and string reference of the file that resolved to another
+	// first-party file, in source order, so a resolver can replace the label of an import
+	// without changing the graph.
+	Resolved []ResolvedImport
+}
+
+// ResolvedImport is one import or string reference that resolved to a first-party file.
+type ResolvedImport struct {
+	// Module is the absolute name imported: the module, or "module.name" for a from-import.
+	// It is empty for relative imports and string references, which a resolver keeps as they are.
+	Module string
+	Target string
+	Kind   pyscan.Kind
 }
 
 // Bundle is one cycle of the graph that lazy_deps point at as a whole.
@@ -122,6 +135,7 @@ func Analyze(root string, cfg Config) (*Result, error) {
 				if target, ok := resolveString(imp.Module, own, index, search); ok {
 					if target != p {
 						g.edge(p, target, pyscan.StringRef)
+						f.Resolved = append(f.Resolved, ResolvedImport{Target: target, Kind: pyscan.StringRef})
 					}
 				} else if !imp.Patched && !stdlib[strings.SplitN(imp.Module, ".", 2)[0]] {
 					f.StringModules = append(f.StringModules, imp.Module)
@@ -132,6 +146,7 @@ func Analyze(root string, cfg Config) (*Result, error) {
 			if ok {
 				if target != p {
 					g.edge(p, target, imp.Kind)
+					f.Resolved = append(f.Resolved, ResolvedImport{Module: absoluteName(imp), Target: target, Kind: imp.Kind})
 				}
 				continue
 			}
@@ -167,6 +182,16 @@ func Analyze(root string, cfg Config) (*Result, error) {
 		exported[pkg] = sortedKeys(set)
 	}
 	return &Result{Files: files, Bundles: bundles, Exports: exported}, nil
+}
+
+func absoluteName(imp pyscan.Import) string {
+	if imp.Level > 0 {
+		return ""
+	}
+	if imp.Name != "" && imp.Name != "*" {
+		return imp.Module + "." + imp.Name
+	}
+	return imp.Module
 }
 
 func kindRank(k pyscan.Kind) int {

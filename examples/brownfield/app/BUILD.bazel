@@ -1,5 +1,7 @@
 load("@rules_py//py:defs.bzl", "py_library")
 
+# gazelle:resolve py receipts //legacy:receipts
+
 py_library(
     name = "__init__",
     srcs = ["__init__.py"],
@@ -54,4 +56,12 @@ py_library(
         ":models",
         "//settings:config",
     ],
+)
+
+py_library(
+    name = "receipt",
+    srcs = ["receipt.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+    deps = ["//legacy:receipts"],
 )

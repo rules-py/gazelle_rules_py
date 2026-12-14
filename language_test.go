@@ -1,6 +1,7 @@
 package gazelle_rules_py
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/bazelbuild/bazel-gazelle/config"
 	"github.com/bazelbuild/bazel-gazelle/language"
+	"github.com/bazelbuild/bazel-gazelle/resolve"
 	"github.com/bazelbuild/bazel-gazelle/rule"
 )
 
@@ -35,6 +37,9 @@ func configureRoot(t *testing.T, root string, rootBuild string) (*config.Config,
 	}
 	c := config.New()
 	c.RepoRoot = root
+	rc := &resolve.Configurer{}
+	rc.RegisterFlags(flag.NewFlagSet("test", flag.ContinueOnError), "update", c)
+	rc.Configure(c, "", f)
 	lang := NewLanguage()
 	lang.Configure(c, "", f)
 	return c, lang
