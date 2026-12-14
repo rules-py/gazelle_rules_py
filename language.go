@@ -348,9 +348,16 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		generated["filegroup:"+graph.DataGroup] = true
 	}
 	if args.File != nil {
+		testFileTargets := map[string]bool{}
+		for _, name := range args.RegularFiles {
+			if strings.HasSuffix(name, ".py") && isTestFile(name) {
+				testFileTargets[targetName(name)] = true
+			}
+		}
 		for _, r := range args.File.Rules {
 			generatedKind := r.Kind() == "py_library" || r.Kind() == testKind || (r.Kind() == "filegroup" && r.Name() == graph.DataGroup)
-			if generatedKind && !generated[r.Kind()+":"+r.Name()] {
+			handWrittenTest := r.Kind() == testKind && !s.generateTests && !testFileTargets[r.Name()]
+			if generatedKind && !handWrittenTest && !generated[r.Kind()+":"+r.Name()] {
 				res.Empty = append(res.Empty, rule.NewRule(r.Kind(), r.Name()))
 			}
 		}

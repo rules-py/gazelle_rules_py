@@ -114,3 +114,20 @@ func TestGenerateTestsRejectsANonBoolean(t *testing.T) {
 		t.Errorf("applyDirective = %v, want an error naming %s", err, generateTestsDirective)
 	}
 }
+
+func TestGenerateTestsFalseKeepsAHandWrittenPytestTarget(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"app/test_ok.py":  "",
+		"app/test_two.py": "",
+	})
+	c, lang := configureRoot(t, root, "")
+	build := "# gazelle:rules_py_generate_tests false\n\n" +
+		"py_pytest_test(\n    name = \"tests\",\n    srcs = glob([\"test_*.py\"]),\n)\n\n" +
+		"py_pytest_test(\n    name = \"test_ok\",\n    srcs = [\"test_ok.py\"],\n)\n"
+	appC, f := configureNested(t, c, lang, root, "app", build)
+	res := generate(appC, lang, root, "app", f, "BUILD.bazel", "test_ok.py", "test_two.py")
+	if got, want := kinds(res.Empty), []string{testKind + ":test_ok"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Empty = %v, want %v", got, want)
+	}
+}
