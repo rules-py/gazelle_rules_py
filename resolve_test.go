@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/bazelbuild/bazel-gazelle/config"
@@ -153,5 +154,58 @@ func TestResolveDirectiveAppliesOnlyBelowItsDirectory(t *testing.T) {
 	}
 	if got, want := generatedDeps(t, root, configs["tools"], lang, "tools", "main.py", "deps"), []string{"//shared:util"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("tools deps = %v, want %v", got, want)
+	}
+}
+
+func TestResolveDirectiveOnADeferredImportGoesToLazyDeps(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"shared/__init__.py": "",
+		"shared/util.py":     "",
+		"app/main.py":        "def run():\n    import shared.util\n",
+	})
+	configs, lang := configureTree(t, root, map[string]string{
+		"": "# gazelle:resolve py shared.util //legacy:util\n",
+	})
+	if got := generatedDeps(t, root, configs[""], lang, "app", "main.py", "deps"); len(got) != 0 {
+		t.Errorf("deps = %v, want none", got)
+	}
+	if got, want := generatedDeps(t, root, configs[""], lang, "app", "main.py", "lazy_deps"), []string{"//legacy:util"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("lazy_deps = %v, want %v", got, want)
+	}
+}
+
+func TestResolveDirectiveOnADeferredImportIntoABundleKeepsTheBundle(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"shared/__init__.py": "",
+		"shared/a.py":        "import shared.b\n",
+		"shared/b.py":        "def run():\n    import shared.a\n",
+		"app/main.py":        "def run():\n    import shared.a\n",
+	})
+	configs, lang := configureTree(t, root, map[string]string{
+		"": "# gazelle:resolve py shared.a //legacy:a\n",
+	})
+	got := generatedDeps(t, root, configs[""], lang, "app", "main.py", "lazy_deps")
+	if len(got) != 2 || !strings.HasPrefix(got[0], "//bazel/lazy_bundles:") || got[1] != "//legacy:a" {
+		t.Errorf("lazy_deps = %v, want the cycle bundle and //legacy:a", got)
+	}
+}
+
+func TestResolveDirectiveOnATypeOnlyImportGoesToTypeDeps(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"shared/__init__.py": "",
+		"shared/util.py":     "",
+		"app/main.py":        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import shared.util\n",
+	})
+	configs, lang := configureTree(t, root, map[string]string{
+		"": "# gazelle:rules_py_emit_type_deps true\n# gazelle:resolve py shared.util //legacy:util\n",
+	})
+	if got := generatedDeps(t, root, configs[""], lang, "app", "main.py", "deps"); len(got) != 0 {
+		t.Errorf("deps = %v, want none", got)
+	}
+	if got, want := generatedDeps(t, root, configs[""], lang, "app", "main.py", "type_deps"), []string{"//legacy:util"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("type_deps = %v, want %v", got, want)
 	}
 }

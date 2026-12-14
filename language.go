@@ -258,16 +258,16 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		var deps []string
 		deps = append(deps, l.labels(ov.without(f.Deps), args.Rel, s)...)
 		deps = append(deps, ov.labels[pyscan.TopLevel]...)
-		deps = append(deps, ov.labels[pyscan.Deferred]...)
 		deps = append(deps, l.thirdParty(args.Config, args.Rel, f.ThirdParty, pyscan.TopLevel, pyscan.Deferred)...)
 		deps = append(deps, l.stringModules(args.Config, args.Rel, f.StringModules)...)
 		if kind == testKind {
 			deps = append(deps, l.labels(ov.without(f.LazyDeps), args.Rel, s)...)
+			deps = append(deps, ov.labels[pyscan.Deferred]...)
 			deps = append(deps, l.thirdParty(args.Config, args.Rel, map[string]pyscan.Kind{"pytest": pyscan.TopLevel}, pyscan.TopLevel)...)
 			deps = append(deps, l.labels(l.conftests(args.Rel), args.Rel, s)...)
 			deps = append(deps, l.labels(l.packageInits(args.Rel), args.Rel, s)...)
 		} else {
-			setNonEmpty(r, "lazy_deps", l.labels(ov.without(f.LazyDeps), args.Rel, s))
+			setNonEmpty(r, "lazy_deps", dedupSorted(append(l.labels(ov.without(f.LazyDeps), args.Rel, s), ov.labels[pyscan.Deferred]...)))
 			if s.emitTypeDeps {
 				typeDeps := append(l.labels(ov.without(f.TypeDeps), args.Rel, s), ov.labels[pyscan.TypeOnly]...)
 				typeDeps = append(typeDeps, l.thirdParty(args.Config, args.Rel, f.ThirdParty, pyscan.TypeOnly)...)
