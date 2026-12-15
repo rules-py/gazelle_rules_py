@@ -29,10 +29,12 @@ go_test(
         "generate_tests_test.go",
         "language_test.go",
         "modules_test.go",
+        "package_library_test.go",
         "resolve_test.go",
     ],
     embed = [":gazelle_rules_py"],
     deps = [
+        "//graph",
         "@gazelle//config",
         "@gazelle//language",
         "@gazelle//resolve",

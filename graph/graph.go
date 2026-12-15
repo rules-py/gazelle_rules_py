@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -90,7 +91,15 @@ type Result struct {
 	// Disabled holds the directories, repository-relative with "" for the root, where
 	// ExtensionDirective turned the plugin off. Their Python files are not in the graph.
 	Disabled map[string]bool
+	// PackageLibraries holds the directories, repository-relative with "" for the root, where
+	// PackageLibraryDirective is true.
+	PackageLibraries map[string]bool
 }
+
+// PackageLibraryDirective is the directive, `true` or `false`, that makes each directory below
+// it get a py_library named after the directory over its files. Analyze reads it like
+// ExtensionDirective, because it renames a file's library, which other packages refer to.
+const PackageLibraryDirective = "rules_py_package_library"
 
 // ExtensionDirective is the directive, `enabled` or `disabled`, that turns the plugin on or off
 // for a directory and the ones below it. Analyze reads it from each BUILD.bazel or BUILD file
@@ -108,7 +117,7 @@ func Analyze(root string, cfg Config) (*Result, error) {
 			return nil, fmt.Errorf("shared root %q is not one of the roots %v", shared, cfg.Roots)
 		}
 	}
-	paths, disabled, err := pythonFiles(root, cfg.Skip)
+	paths, walked, err := pythonFiles(root, cfg.Skip)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +201,13 @@ func Analyze(root string, cfg Config) (*Result, error) {
 	for pkg, set := range exports {
 		exported[pkg] = sortedKeys(set)
 	}
-	return &Result{Files: files, Bundles: bundles, Exports: exported, Disabled: disabled}, nil
+	return &Result{
+		Files:            files,
+		Bundles:          bundles,
+		Exports:          exported,
+		Disabled:         trueOnly(walked.disabled),
+		PackageLibraries: trueOnly(walked.packageLibrary),
+	}, nil
 }
 
 func absoluteName(imp pyscan.Import) string {
@@ -222,13 +237,13 @@ func strongerThan(a, b pyscan.Kind) bool {
 	return kindRank(a) > kindRank(b)
 }
 
-func pythonFiles(root string, skip []string) ([]string, map[string]bool, error) {
+func pythonFiles(root string, skip []string) ([]string, walkedDirectives, error) {
 	skipped := map[string]bool{".git": true, "node_modules": true}
 	for _, s := range skip {
 		skipped[filepath.Clean(s)] = true
 	}
 	var paths []string
-	disabled := map[string]bool{}
+	walked := walkedDirectives{disabled: map[string]bool{}, packageLibrary: map[string]bool{}}
 	err := filepath.WalkDir(root, func(full string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -243,36 +258,56 @@ func pythonFiles(root string, skip []string) ([]string, map[string]bool, error) 
 			if rel == "." {
 				pkg = ""
 			}
-			value, file, err := extensionDirective(full)
+			values, file, err := buildFileDirectives(full)
 			if err != nil {
 				return err
 			}
-			found := file != ""
-			switch {
-			case !found:
-				if pkg != "" && disabled[Dir(pkg)] {
-					disabled[pkg] = true
-				}
-			case value == "disabled":
-				disabled[pkg] = true
-			case value != "enabled":
-				return fmt.Errorf("%s: invalid %s value %q, want enabled or disabled", path.Join(pkg, file), ExtensionDirective, value)
+			parent, inherits := Dir(pkg), pkg != ""
+			if v, ok := values[ExtensionDirective]; !ok {
+				walked.disabled[pkg] = inherits && walked.disabled[parent]
+			} else if v == "enabled" || v == "disabled" {
+				walked.disabled[pkg] = v == "disabled"
+			} else {
+				return fmt.Errorf("%s: invalid %s value %q, want enabled or disabled", path.Join(pkg, file), ExtensionDirective, v)
+			}
+			if v, ok := values[PackageLibraryDirective]; !ok {
+				walked.packageLibrary[pkg] = inherits && walked.packageLibrary[parent]
+			} else if b, err := strconv.ParseBool(v); err == nil {
+				walked.packageLibrary[pkg] = b
+			} else {
+				return fmt.Errorf("%s: invalid %s value %q, want true or false", path.Join(pkg, file), PackageLibraryDirective, v)
 			}
 			return nil
 		}
-		if strings.HasSuffix(rel, ".py") && d.Type().IsRegular() && !disabled[Dir(rel)] {
+		if strings.HasSuffix(rel, ".py") && d.Type().IsRegular() && !walked.disabled[Dir(rel)] {
 			paths = append(paths, rel)
 		}
 		return nil
 	})
 	sort.Strings(paths)
-	return paths, disabled, err
+	return paths, walked, err
 }
 
-// extensionDirective returns the last ExtensionDirective value of the directory's BUILD.bazel,
-// or BUILD if there is none, like Gazelle where a later directive overrides an earlier one,
-// and the name of the file it came from, empty when no file sets it.
-func extensionDirective(dir string) (string, string, error) {
+// walkedDirectives are the per-directory directives Analyze reads itself while it walks the
+// tree, inherited from the parent directory when a BUILD file does not set them.
+type walkedDirectives struct {
+	disabled, packageLibrary map[string]bool
+}
+
+func trueOnly(m map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for dir, v := range m {
+		if v {
+			out[dir] = true
+		}
+	}
+	return out
+}
+
+// buildFileDirectives returns the last value of each walked directive in the directory's
+// BUILD.bazel, or BUILD if there is none, like Gazelle where a later directive overrides an
+// earlier one, and the name of that file, empty when there is none.
+func buildFileDirectives(dir string) (map[string]string, string, error) {
 	for _, name := range []string{"BUILD.bazel", "BUILD"} {
 		full := filepath.Join(dir, name)
 		info, err := os.Stat(full)
@@ -280,24 +315,25 @@ func extensionDirective(dir string) (string, string, error) {
 			continue
 		}
 		if err != nil {
-			return "", "", err
+			return nil, "", err
 		}
 		data, err := os.ReadFile(full)
 		if err != nil {
-			return "", "", err
+			return nil, "", err
 		}
-		value, file := "", ""
+		values := map[string]string{}
 		for _, line := range strings.Split(string(data), "\n") {
-			if m := extensionDirectiveLine.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-				value, file = m[1], name
+			m := directiveLine.FindStringSubmatch(strings.TrimSpace(line))
+			if m != nil && (m[1] == ExtensionDirective || m[1] == PackageLibraryDirective) {
+				values[m[1]] = m[2]
 			}
 		}
-		return value, file, nil
+		return values, name, nil
 	}
-	return "", "", nil
+	return nil, "", nil
 }
 
-var extensionDirectiveLine = regexp.MustCompile(`^#\s*gazelle:` + ExtensionDirective + `\s*(.*?)\s*$`)
+var directiveLine = regexp.MustCompile(`^#\s*gazelle:(\w+)\s*(.*?)\s*$`)
 
 func scanAll(root string, paths []string) ([][]pyscan.Import, [][]string, error) {
 	out := make([][]pyscan.Import, len(paths))
