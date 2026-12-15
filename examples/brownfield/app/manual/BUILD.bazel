@@ -1,0 +1,32 @@
+load("@rules_py//py:defs.bzl", "py_library", "py_test")
+
+# gazelle:rules_py_generate_tests false
+
+py_test(
+    name = "tests",
+    srcs = ["test_totals.py"],
+    main = "test_totals.py",
+    deps = [":test_totals"],
+)
+
+py_library(
+    name = "__init__",
+    srcs = ["__init__.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "test_totals",
+    srcs = ["test_totals.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [":totals"],
+)
+
+py_library(
+    name = "totals",
+    srcs = ["totals.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+)
