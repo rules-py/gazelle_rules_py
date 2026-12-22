@@ -5,6 +5,7 @@ load("@gazelle//:def.bzl", "gazelle", "gazelle_binary")
 # gazelle:rules_py_bundles bazel/lazy_bundles
 # gazelle:rules_py_modules gazelle_python.yaml
 # gazelle:rules_py_string_refs settings
+# gazelle:rules_py_emit_type_deps true
 # gazelle:rules_py_skip legacy
 # gazelle:exclude legacy
 
