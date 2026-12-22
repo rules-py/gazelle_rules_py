@@ -14,7 +14,7 @@ local_path_override(
 
 git_override(
     module_name = "rules_py",
-    commit = "fa9c1761d2fe09d3e06ab64c677850bdee1d2fcd",
+    commit = "e8231729abd9700f154338b2874839a78b3eca64",
     remote = "https://github.com/aspect-build/rules_py.git",
 )
 
