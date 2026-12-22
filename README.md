@@ -96,7 +96,7 @@ Configure directives in the root `BUILD.bazel`:
 
 | Directive | Default | Description |
 | --- | --- | --- |
-| `# gazelle:rules_py_roots <dirs>` | `.` | Comma-separated first-party import roots relative to the repository root, in `sys.path` order. |
+| `# gazelle:rules_py_roots <dirs>` | `.` | Comma-separated first-party import roots relative to the repository root, in `sys.path` order. A file resolves absolute imports against the longest root that contains it first, then the others in this order; relative imports climb from its directory below that root, whatever the file is named. |
 | `# gazelle:rules_py_skip <dirs>` | (none) | Comma-separated directories or directory names to exclude from scanning. |
 | `# gazelle:rules_py_bundles <pkg>` | `bazel/lazy_bundles` | Bazel package where cycle bundle `py_library` targets are generated. |
 | `# gazelle:rules_py_modules <file>` | (none) | Repository-relative path to a JSON file mapping third-party module names to Bazel labels. |
