@@ -37,6 +37,7 @@ py_library(
         "//app/plugin:formatter",
         "//bazel/lazy_bundles:cycle_app_models",
     ],
+    type_deps = [":service"],
     visibility = ["//visibility:public"],
 )
 
