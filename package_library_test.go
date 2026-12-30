@@ -79,10 +79,83 @@ func TestPackageLibraryRejectsTheDirectoryAndLibFileTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = checkPackageLibraryNames(res)
+	err = checkPackageLibraryNames(res, buildFiles(root, res), nil)
 	want := "rules_py_package_library: orders/orders.py and orders/orders_lib.py both want the py_library orders_lib"
 	if err == nil || err.Error() != want {
 		t.Errorf("checkPackageLibraryNames = %v, want %q", err, want)
+	}
+}
+
+func packageLibraryConflicts(t *testing.T, root string) error {
+	t.Helper()
+	res, err := graph.Analyze(root, graph.Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := buildFiles(root, res)
+	return checkPackageLibraryNames(res, files, findBinaryMains(files))
+}
+
+func TestPackageLibraryRejectsABinaryMainWhoseLibraryTakesItsName(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"app/x_lib/BUILD.bazel": "# gazelle:rules_py_package_library true\n\npy_binary(\n    name = \"x\",\n    srcs = [\"x.py\"],\n)\n",
+		"app/x_lib/x.py":        "",
+		"app/x_lib/other.py":    "",
+	})
+	err := packageLibraryConflicts(t, root)
+	want := "rules_py_package_library: app/x_lib/x.py, the main of a py_binary, and the package library of app/x_lib both want the py_library x_lib"
+	if err == nil || err.Error() != want {
+		t.Errorf("checkPackageLibraryNames = %v, want %q", err, want)
+	}
+}
+
+func TestPackageLibraryRejectsAHandWrittenRuleWithItsName(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"app/runner/BUILD.bazel": "# gazelle:rules_py_package_library true\n\npy_binary(\n    name = \"runner\",\n    srcs = [\"main.py\"],\n    main = \"main.py\",\n)\n",
+		"app/runner/main.py":     "",
+		"app/runner/helpers.py":  "",
+	})
+	err := packageLibraryConflicts(t, root)
+	want := "rules_py_package_library: app/runner/BUILD.bazel has a py_binary named runner, the name of the package library of app/runner"
+	if err == nil || err.Error() != want {
+		t.Errorf("checkPackageLibraryNames = %v, want %q", err, want)
+	}
+}
+
+func TestPackageLibraryRejectsTheDataFilegroupName(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"py_data/BUILD.bazel": "# gazelle:rules_py_package_library true\n",
+		"py_data/a.py":        "",
+		"py_data/x.json":      "{}",
+		"flags/BUILD.bazel":   "",
+		"flags/__init__.py":   "",
+		"flags/utils.py":      "import os\nP = os.path.join(os.path.dirname(__file__), 'control.json')\nR = '../py_data/x.json'\n",
+		"flags/control.json":  "{}",
+	})
+	err := packageLibraryConflicts(t, root)
+	want := "rules_py_package_library: the package library of py_data and its filegroup both want the name py_data"
+	if err == nil || err.Error() != want {
+		t.Errorf("checkPackageLibraryNames = %v, want %q", err, want)
+	}
+}
+
+func TestPackageLibraryAcceptsItsOwnRuleAndDirectoriesWithoutOne(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"svc/BUILD.bazel":       "# gazelle:rules_py_package_library true\n\npy_library(\n    name = \"svc\",\n    deps = [\":a\"],\n)\n\npy_binary(\n    name = \"run\",\n    srcs = [\"a.py\"],\n)\n",
+		"svc/a.py":              "",
+		"svc/tests/BUILD.bazel": "py_binary(\n    name = \"tests\",\n    srcs = [\"test_a.py\"],\n)\n",
+		"svc/tests/test_a.py":   "",
+		"svc/tests/conftest.py": "",
+		"plain/BUILD.bazel":     "# gazelle:rules_py_package_library false\n\npy_binary(\n    name = \"plain\",\n    srcs = [\"main.py\"],\n)\n",
+		"plain/main.py":         "",
+		"plain/plain_lib.py":    "",
+	})
+	if err := packageLibraryConflicts(t, root); err != nil {
+		t.Errorf("checkPackageLibraryNames = %v, want nil", err)
 	}
 }
 
