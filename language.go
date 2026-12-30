@@ -16,6 +16,7 @@
 //
 //	# gazelle:rules_py_extension disabled              leave the area out of the graph and its rules alone
 //	# gazelle:rules_py_generate_tests false            emit test files as py_library
+//	# gazelle:rules_py_package_library true            add a py_library named after each directory
 package gazelle_rules_py
 
 import (
@@ -68,6 +69,7 @@ type rulesPy struct {
 	once        sync.Once
 	result      *graph.Result
 	binaryMains map[string]bool
+	barrels     map[string]string
 	imported    map[string]bool
 	modules     map[string]string
 	unmapped    map[string]bool
@@ -96,6 +98,7 @@ func (*rulesPy) KnownDirectives() []string {
 		emitTypeDepsDirective,
 		graph.ExtensionDirective,
 		generateTestsDirective,
+		graph.PackageLibraryDirective,
 	}
 }
 
@@ -251,7 +254,12 @@ func (l *rulesPy) analyze(c *config.Config, s *settings) {
 			log.Fatalf("%s: %v", languageName, err)
 		}
 		l.result = res
-		l.binaryMains = findBinaryMains(c.RepoRoot, res)
+		l.barrels = packageLibraries(res)
+		files := buildFiles(c.RepoRoot, res)
+		l.binaryMains = findBinaryMains(files)
+		if err := checkPackageLibraryNames(res, files, l.binaryMains); err != nil {
+			log.Fatalf("%s: %v", languageName, err)
+		}
 		l.imported = importedFiles(res)
 		l.modules = map[string]string{}
 		if s.modulesFile != "" {
@@ -339,6 +347,22 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		res.Imports = append(res.Imports, nil)
 		generated[kind+":"+r.Name()] = true
 	}
+	if name := l.barrels[args.Rel]; name != "" {
+		var members []string
+		for _, file := range args.RegularFiles {
+			if _, ok := l.result.Files[path.Join(args.Rel, file)]; ok && isPackageLibraryMember(file) {
+				members = append(members, ":"+l.libraryName(path.Join(args.Rel, file)))
+			}
+		}
+		if len(members) > 0 {
+			r := rule.NewRule("py_library", name)
+			r.SetAttr("deps", dedupSorted(members))
+			r.SetAttr("visibility", []string{"//visibility:public"})
+			res.Gen = append(res.Gen, r)
+			res.Imports = append(res.Imports, nil)
+			generated["py_library:"+name] = true
+		}
+	}
 	if files := l.result.Exports[args.Rel]; len(files) > 0 {
 		r := rule.NewRule("filegroup", graph.DataGroup)
 		r.SetAttr("srcs", files)
@@ -393,11 +417,99 @@ func targetName(file string) string {
 }
 
 func (l *rulesPy) libraryName(p string) string {
+	return libraryNameFor(l.barrels, l.binaryMains, p)
+}
+
+// libraryNameFor is the name of the rule generated for the Python file p: its base name, with
+// "_lib" added when p is the main of a hand-written py_binary or is named after a directory
+// that gets a package library (barrels, from packageLibraries).
+func libraryNameFor(barrels map[string]string, binaryMains map[string]bool, p string) string {
 	name := targetName(path.Base(p))
-	if l.binaryMains[p] {
+	if binaryMains[p] || name == barrels[graph.Dir(p)] {
 		name += "_lib"
 	}
 	return name
+}
+
+// packageLibraryName is the name of the py_library a directory gets over its files when
+// rules_py_package_library is true there, or "" when it gets none. The root has no name to
+// give it, so it never gets one.
+func packageLibraryName(res *graph.Result, dir string) string {
+	if dir == "" || !res.PackageLibraries[dir] {
+		return ""
+	}
+	return path.Base(dir)
+}
+
+// packageLibraries maps each directory that gets a package library to its name: the directories
+// where rules_py_package_library is true with at least one member file (neither a test nor
+// conftest.py). Only these get the package library, and only in these is <dir>.py renamed.
+func packageLibraries(res *graph.Result) map[string]string {
+	barrels := map[string]string{}
+	for p := range res.Files {
+		dir := graph.Dir(p)
+		if name := packageLibraryName(res, dir); name != "" && isPackageLibraryMember(path.Base(p)) {
+			barrels[dir] = name
+		}
+	}
+	return barrels
+}
+
+// checkPackageLibraryNames fails, naming both sides, when the package library of a directory
+// would share its name with another target of that directory: the library of <dir>.py, renamed
+// <dir>_lib, next to <dir>_lib.py; the library of a file renamed to <dir> because it is the main
+// of a hand-written py_binary; the py_data filegroup; or a hand-written rule of another kind,
+// which Gazelle would keep in place of the package library without a word. A py_pytest_test
+// named after a test file of the directory is the plugin's own from an earlier run, which this
+// run renames or removes, so it is no conflict.
+func checkPackageLibraryNames(res *graph.Result, files map[string]*rule.File, binaryMains map[string]bool) error {
+	barrels := packageLibraries(res)
+	testTargets := map[string]bool{}
+	for p := range res.Files {
+		if isTestFile(path.Base(p)) {
+			testTargets[path.Join(graph.Dir(p), targetName(path.Base(p)))] = true
+		}
+	}
+	var conflicts []string
+	for p := range res.Files {
+		dir := graph.Dir(p)
+		name, ok := barrels[dir]
+		if !ok {
+			continue
+		}
+		if path.Base(p) == name+"_lib.py" {
+			if _, ok := res.Files[path.Join(dir, name+".py")]; ok {
+				conflicts = append(conflicts, fmt.Sprintf("%s and %s both want the py_library %s_lib", path.Join(dir, name+".py"), p, name))
+			}
+		}
+		if libraryNameFor(barrels, binaryMains, p) == name {
+			conflicts = append(conflicts, fmt.Sprintf("%s, the main of a py_binary, and the package library of %s both want the py_library %s", p, dir, name))
+		}
+	}
+	for dir, name := range barrels {
+		if name == graph.DataGroup && len(res.Exports[dir]) > 0 {
+			conflicts = append(conflicts, fmt.Sprintf("the package library of %s and its filegroup both want the name %s", dir, name))
+		}
+		f := files[dir]
+		if f == nil {
+			continue
+		}
+		for _, r := range f.Rules {
+			generatedTest := r.Kind() == testKind && testTargets[path.Join(dir, r.Name())]
+			if r.Name() == name && r.Kind() != "py_library" && !generatedTest {
+				conflicts = append(conflicts, fmt.Sprintf("%s has a %s named %s, the name of the package library of %s", path.Join(dir, filepath.Base(f.Path)), r.Kind(), name, dir))
+			}
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	sort.Strings(conflicts)
+	return fmt.Errorf("%s: %s", graph.PackageLibraryDirective, strings.Join(conflicts, "; "))
+}
+
+func isPackageLibraryMember(name string) bool {
+	return strings.HasSuffix(name, ".py") && !isTestFile(name) && name != "conftest.py"
 }
 
 func importedFiles(res *graph.Result) map[string]bool {
@@ -417,32 +529,44 @@ func importedFiles(res *graph.Result) map[string]bool {
 	return out
 }
 
-func findBinaryMains(root string, res *graph.Result) map[string]bool {
-	mains := map[string]bool{}
-	dirs := map[string]bool{}
+// buildFiles loads the BUILD.bazel, or else the BUILD, of every directory with Python files;
+// a directory without one maps to nil.
+func buildFiles(root string, res *graph.Result) map[string]*rule.File {
+	files := map[string]*rule.File{}
 	for p := range res.Files {
-		dirs[graph.Dir(p)] = true
-	}
-	for dir := range dirs {
+		dir := graph.Dir(p)
+		if _, seen := files[dir]; seen {
+			continue
+		}
+		files[dir] = nil
 		for _, name := range []string{"BUILD.bazel", "BUILD"} {
-			f, err := rule.LoadFile(filepath.Join(root, dir, name), dir)
-			if err != nil {
+			if f, err := rule.LoadFile(filepath.Join(root, dir, name), dir); err == nil {
+				files[dir] = f
+				break
+			}
+		}
+	}
+	return files
+}
+
+func findBinaryMains(files map[string]*rule.File) map[string]bool {
+	mains := map[string]bool{}
+	for dir, f := range files {
+		if f == nil {
+			continue
+		}
+		for _, r := range f.Rules {
+			if r.Kind() != "py_binary" {
 				continue
 			}
-			for _, r := range f.Rules {
-				if r.Kind() != "py_binary" {
-					continue
-				}
-				main := r.AttrString("main")
-				if srcs := r.AttrStrings("srcs"); main == "" && len(srcs) == 1 {
-					main = srcs[0]
-				}
-				main = strings.TrimPrefix(main, ":")
-				if main != "" && !strings.HasPrefix(main, "//") {
-					mains[path.Join(dir, main)] = true
-				}
+			main := r.AttrString("main")
+			if srcs := r.AttrStrings("srcs"); main == "" && len(srcs) == 1 {
+				main = srcs[0]
 			}
-			break
+			main = strings.TrimPrefix(main, ":")
+			if main != "" && !strings.HasPrefix(main, "//") {
+				mains[path.Join(dir, main)] = true
+			}
 		}
 	}
 	return mains

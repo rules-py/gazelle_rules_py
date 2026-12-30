@@ -501,3 +501,35 @@ func TestInvalidExtensionValueNamesTheFile(t *testing.T) {
 		t.Errorf("Analyze error = %v, want one naming legacy/BUILD.bazel and \"off\"", err)
 	}
 }
+
+func TestPackageLibraryDirectiveIsInherited(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"svc/BUILD.bazel":     "# gazelle:rules_py_package_library true\n",
+		"svc/a.py":            "",
+		"svc/sub/b.py":        "",
+		"svc/off/BUILD":       "# gazelle:rules_py_package_library false\n",
+		"svc/off/c.py":        "",
+		"svc/off/deep/d.py":   "",
+		"tools/e.py":          "",
+		"bad/BUILD.bazel":     "",
+		"svc/sub/BUILD.bazel": "",
+	})
+	res, err := Analyze(root, Config{Roots: []string{"."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"svc": true, "svc/sub": true}
+	if !reflect.DeepEqual(res.PackageLibraries, want) {
+		t.Errorf("PackageLibraries = %v, want %v", res.PackageLibraries, want)
+	}
+}
+
+func TestInvalidPackageLibraryValueNamesTheFile(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"svc/BUILD": "# gazelle:rules_py_package_library maybe\n"})
+	_, err := Analyze(root, Config{Roots: []string{"."}})
+	if err == nil || !strings.Contains(err.Error(), "svc/BUILD") || !strings.Contains(err.Error(), `"maybe"`) {
+		t.Errorf("Analyze error = %v, want one naming svc/BUILD and \"maybe\"", err)
+	}
+}
