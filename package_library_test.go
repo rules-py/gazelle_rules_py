@@ -159,6 +159,49 @@ func TestPackageLibraryAcceptsItsOwnRuleAndDirectoriesWithoutOne(t *testing.T) {
 	}
 }
 
+func TestPackageLibraryLeavesATestOnlyDirectoryUnrenamed(t *testing.T) {
+	root := t.TempDir()
+	build := "# gazelle:rules_py_package_library true\n"
+	writeFiles(t, root, map[string]string{
+		"app/test_x/BUILD.bazel":   build,
+		"app/test_x/test_x.py":     "",
+		"app/test_x/test_x_lib.py": "",
+	})
+	if err := packageLibraryConflicts(t, root); err != nil {
+		t.Errorf("checkPackageLibraryNames = %v, want nil", err)
+	}
+	c, lang := configureRoot(t, root, "")
+	appC, _ := configureNested(t, c, lang, root, "app", "")
+	dirC, f := configureNested(t, appC, lang, root, "app/test_x", build)
+	res := generate(dirC, lang, root, "app/test_x", f, "BUILD.bazel", "test_x.py", "test_x_lib.py")
+	if got, want := kinds(res.Gen), []string{"py_pytest_test:test_x", "py_pytest_test:test_x_lib"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("app/test_x Gen = %v, want %v", got, want)
+	}
+}
+
+func TestPackageLibraryReplacesTheTestRuleItGeneratedBefore(t *testing.T) {
+	root := t.TempDir()
+	build := "# gazelle:rules_py_package_library true\n\npy_pytest_test(\n    name = \"test_x\",\n    srcs = [\"test_x.py\"],\n)\n"
+	writeFiles(t, root, map[string]string{
+		"app/test_x/BUILD.bazel": build,
+		"app/test_x/__init__.py": "",
+		"app/test_x/test_x.py":   "",
+	})
+	if err := packageLibraryConflicts(t, root); err != nil {
+		t.Errorf("checkPackageLibraryNames = %v, want nil", err)
+	}
+	c, lang := configureRoot(t, root, "")
+	appC, _ := configureNested(t, c, lang, root, "app", "")
+	dirC, f := configureNested(t, appC, lang, root, "app/test_x", build)
+	res := generate(dirC, lang, root, "app/test_x", f, "BUILD.bazel", "__init__.py", "test_x.py")
+	if got, want := kinds(res.Gen), []string{"py_library:__init__", "py_pytest_test:test_x_lib", "py_library:test_x"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("app/test_x Gen = %v, want %v", got, want)
+	}
+	if got, want := kinds(res.Empty), []string{"py_pytest_test:test_x"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("app/test_x Empty = %v, want %v", got, want)
+	}
+}
+
 func TestPackageLibraryIsNotGeneratedAtTheRootOrWhenOff(t *testing.T) {
 	root := t.TempDir()
 	build := "# gazelle:rules_py_package_library false\n\npy_library(\n    name = \"svc\",\n    deps = [\":a\"],\n)\n"

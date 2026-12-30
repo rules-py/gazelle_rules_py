@@ -69,6 +69,7 @@ type rulesPy struct {
 	once        sync.Once
 	result      *graph.Result
 	binaryMains map[string]bool
+	barrels     map[string]string
 	imported    map[string]bool
 	modules     map[string]string
 	unmapped    map[string]bool
@@ -253,6 +254,7 @@ func (l *rulesPy) analyze(c *config.Config, s *settings) {
 			log.Fatalf("%s: %v", languageName, err)
 		}
 		l.result = res
+		l.barrels = packageLibraries(res)
 		files := buildFiles(c.RepoRoot, res)
 		l.binaryMains = findBinaryMains(files)
 		if err := checkPackageLibraryNames(res, files, l.binaryMains); err != nil {
@@ -345,7 +347,7 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		res.Imports = append(res.Imports, nil)
 		generated[kind+":"+r.Name()] = true
 	}
-	if name := packageLibraryName(l.result, args.Rel); name != "" {
+	if name := l.barrels[args.Rel]; name != "" {
 		var members []string
 		for _, file := range args.RegularFiles {
 			if _, ok := l.result.Files[path.Join(args.Rel, file)]; ok && isPackageLibraryMember(file) {
@@ -415,15 +417,15 @@ func targetName(file string) string {
 }
 
 func (l *rulesPy) libraryName(p string) string {
-	return libraryNameFor(l.result, l.binaryMains, p)
+	return libraryNameFor(l.barrels, l.binaryMains, p)
 }
 
 // libraryNameFor is the name of the rule generated for the Python file p: its base name, with
 // "_lib" added when p is the main of a hand-written py_binary or is named after a directory
-// with a package library.
-func libraryNameFor(res *graph.Result, binaryMains map[string]bool, p string) string {
+// that gets a package library (barrels, from packageLibraries).
+func libraryNameFor(barrels map[string]string, binaryMains map[string]bool, p string) string {
 	name := targetName(path.Base(p))
-	if binaryMains[p] || name == packageLibraryName(res, graph.Dir(p)) {
+	if binaryMains[p] || name == barrels[graph.Dir(p)] {
 		name += "_lib"
 	}
 	return name
@@ -439,17 +441,33 @@ func packageLibraryName(res *graph.Result, dir string) string {
 	return path.Base(dir)
 }
 
-// checkPackageLibraryNames fails, naming both sides, when the package library of a directory
-// would share its name with another target of that directory: the library of <dir>.py, renamed
-// <dir>_lib, next to <dir>_lib.py; the library of a file renamed to <dir> because it is the main
-// of a hand-written py_binary; the py_data filegroup; or a hand-written rule of another kind,
-// which Gazelle would keep in place of the package library without a word.
-func checkPackageLibraryNames(res *graph.Result, files map[string]*rule.File, binaryMains map[string]bool) error {
+// packageLibraries maps each directory that gets a package library to its name: the directories
+// where rules_py_package_library is true with at least one member file (neither a test nor
+// conftest.py). Only these get the package library, and only in these is <dir>.py renamed.
+func packageLibraries(res *graph.Result) map[string]string {
 	barrels := map[string]string{}
 	for p := range res.Files {
 		dir := graph.Dir(p)
 		if name := packageLibraryName(res, dir); name != "" && isPackageLibraryMember(path.Base(p)) {
 			barrels[dir] = name
+		}
+	}
+	return barrels
+}
+
+// checkPackageLibraryNames fails, naming both sides, when the package library of a directory
+// would share its name with another target of that directory: the library of <dir>.py, renamed
+// <dir>_lib, next to <dir>_lib.py; the library of a file renamed to <dir> because it is the main
+// of a hand-written py_binary; the py_data filegroup; or a hand-written rule of another kind,
+// which Gazelle would keep in place of the package library without a word. A py_pytest_test
+// named after a test file of the directory is the plugin's own from an earlier run, which this
+// run renames or removes, so it is no conflict.
+func checkPackageLibraryNames(res *graph.Result, files map[string]*rule.File, binaryMains map[string]bool) error {
+	barrels := packageLibraries(res)
+	testTargets := map[string]bool{}
+	for p := range res.Files {
+		if isTestFile(path.Base(p)) {
+			testTargets[path.Join(graph.Dir(p), targetName(path.Base(p)))] = true
 		}
 	}
 	var conflicts []string
@@ -464,7 +482,7 @@ func checkPackageLibraryNames(res *graph.Result, files map[string]*rule.File, bi
 				conflicts = append(conflicts, fmt.Sprintf("%s and %s both want the py_library %s_lib", path.Join(dir, name+".py"), p, name))
 			}
 		}
-		if libraryNameFor(res, binaryMains, p) == name {
+		if libraryNameFor(barrels, binaryMains, p) == name {
 			conflicts = append(conflicts, fmt.Sprintf("%s, the main of a py_binary, and the package library of %s both want the py_library %s", p, dir, name))
 		}
 	}
@@ -477,7 +495,8 @@ func checkPackageLibraryNames(res *graph.Result, files map[string]*rule.File, bi
 			continue
 		}
 		for _, r := range f.Rules {
-			if r.Name() == name && r.Kind() != "py_library" {
+			generatedTest := r.Kind() == testKind && testTargets[path.Join(dir, r.Name())]
+			if r.Name() == name && r.Kind() != "py_library" && !generatedTest {
 				conflicts = append(conflicts, fmt.Sprintf("%s has a %s named %s, the name of the package library of %s", path.Join(dir, filepath.Base(f.Path)), r.Kind(), name, dir))
 			}
 		}
