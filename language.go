@@ -15,6 +15,7 @@
 // and, in any BUILD file, for that directory and the ones below it:
 //
 //	# gazelle:rules_py_extension disabled              leave the area out of the graph and its rules alone
+//	# gazelle:rules_py_generate_tests false            emit test files as py_library
 package gazelle_rules_py
 
 import (
@@ -42,13 +43,14 @@ import (
 const languageName = "rules_py"
 
 const (
-	rootsDirective        = "rules_py_roots"
-	sharedRootsDirective  = "rules_py_shared_roots"
-	skipDirective         = "rules_py_skip"
-	bundlesDirective      = "rules_py_bundles"
-	modulesDirective      = "rules_py_modules"
-	stringsDirective      = "rules_py_string_refs"
-	emitTypeDepsDirective = "rules_py_emit_type_deps"
+	rootsDirective         = "rules_py_roots"
+	sharedRootsDirective   = "rules_py_shared_roots"
+	skipDirective          = "rules_py_skip"
+	bundlesDirective       = "rules_py_bundles"
+	modulesDirective       = "rules_py_modules"
+	stringsDirective       = "rules_py_string_refs"
+	emitTypeDepsDirective  = "rules_py_emit_type_deps"
+	generateTestsDirective = "rules_py_generate_tests"
 )
 
 type settings struct {
@@ -59,6 +61,7 @@ type settings struct {
 	stringRefDirs  []string
 	modulesFile    string
 	emitTypeDeps   bool
+	generateTests  bool
 }
 
 type rulesPy struct {
@@ -92,6 +95,7 @@ func (*rulesPy) KnownDirectives() []string {
 		stringsDirective,
 		emitTypeDepsDirective,
 		graph.ExtensionDirective,
+		generateTestsDirective,
 	}
 }
 
@@ -119,19 +123,25 @@ func checkRootOnlyDirectives(rel string, f *rule.File) error {
 	return nil
 }
 
+// Configure gives each directory its own copy of the settings, so the emission directives
+// (rules_py_generate_tests) apply to the directory where they appear and the ones below it.
 func (*rulesPy) Configure(c *config.Config, rel string, f *rule.File) {
-	s, ok := c.Exts[languageName].(*settings)
-	if !ok {
+	var s *settings
+	if parent, ok := c.Exts[languageName].(*settings); ok {
+		inherited := *parent
+		s = &inherited
+	} else {
 		s = &settings{
 			roots:          []string{"."},
 			bundlesPackage: "bazel/lazy_bundles",
+			generateTests:  true,
 		}
-		c.Exts[languageName] = s
 	}
+	c.Exts[languageName] = s
 	if err := checkRootOnlyDirectives(rel, f); err != nil {
 		log.Fatalf("%s: %v", languageName, err)
 	}
-	if f == nil || rel != "" {
+	if f == nil {
 		return
 	}
 	for _, d := range f.Directives {
@@ -173,6 +183,12 @@ func applyDirective(s *settings, key, value string) error {
 			return fmt.Errorf("invalid %s value %q: %w", emitTypeDepsDirective, value, err)
 		}
 		s.emitTypeDeps = v
+	case generateTestsDirective:
+		v, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("invalid %s value %q: %w", generateTestsDirective, value, err)
+		}
+		s.generateTests = v
 	}
 	return nil
 }
@@ -284,7 +300,7 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 			continue
 		}
 		kind := "py_library"
-		if (strings.HasPrefix(name, "test_") || strings.HasSuffix(name, "_test.py")) && !l.imported[f.Path] {
+		if s.generateTests && isTestFile(name) && !l.imported[f.Path] {
 			kind = testKind
 		}
 		r := rule.NewRule(kind, l.libraryName(path.Join(args.Rel, name)))
@@ -332,9 +348,16 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 		generated["filegroup:"+graph.DataGroup] = true
 	}
 	if args.File != nil {
+		testFileTargets := map[string]bool{}
+		for _, name := range args.RegularFiles {
+			if strings.HasSuffix(name, ".py") && isTestFile(name) {
+				testFileTargets[targetName(name)] = true
+			}
+		}
 		for _, r := range args.File.Rules {
 			generatedKind := r.Kind() == "py_library" || r.Kind() == testKind || (r.Kind() == "filegroup" && r.Name() == graph.DataGroup)
-			if generatedKind && !generated[r.Kind()+":"+r.Name()] {
+			handWrittenTest := r.Kind() == testKind && !s.generateTests && !testFileTargets[r.Name()]
+			if generatedKind && !handWrittenTest && !generated[r.Kind()+":"+r.Name()] {
 				res.Empty = append(res.Empty, rule.NewRule(r.Kind(), r.Name()))
 			}
 		}
@@ -359,6 +382,10 @@ func setNonEmpty(r *rule.Rule, attr string, values []string) {
 	if len(values) > 0 {
 		r.SetAttr(attr, values)
 	}
+}
+
+func isTestFile(name string) bool {
+	return strings.HasPrefix(name, "test_") || strings.HasSuffix(name, "_test.py")
 }
 
 func targetName(file string) string {
