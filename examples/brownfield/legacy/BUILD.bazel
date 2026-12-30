@@ -1,5 +1,7 @@
 load("@rules_py//py:defs.bzl", "py_library")
 
+# gazelle:rules_py_extension disabled
+
 py_library(
     name = "receipts",
     srcs = ["receipts.py"],

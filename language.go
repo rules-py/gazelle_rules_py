@@ -11,6 +11,10 @@
 //	# gazelle:rules_py_modules bazel/modules.json      third-party module to label map
 //	# gazelle:rules_py_string_refs settings            dirs whose dotted strings name modules
 //	# gazelle:rules_py_emit_type_deps false            emit type_deps on py_library targets
+//
+// and, in any BUILD file, for that directory and the ones below it:
+//
+//	# gazelle:rules_py_extension disabled              leave the area out of the graph and its rules alone
 package gazelle_rules_py
 
 import (
@@ -87,7 +91,32 @@ func (*rulesPy) KnownDirectives() []string {
 		modulesDirective,
 		stringsDirective,
 		emitTypeDepsDirective,
+		graph.ExtensionDirective,
 	}
+}
+
+var rootOnlyDirectives = map[string]bool{
+	rootsDirective:        true,
+	sharedRootsDirective:  true,
+	skipDirective:         true,
+	bundlesDirective:      true,
+	modulesDirective:      true,
+	stringsDirective:      true,
+	emitTypeDepsDirective: true,
+}
+
+// checkRootOnlyDirectives rejects the directives that configure the whole analysis in a BUILD
+// file other than the root one, where they used to be ignored without a word.
+func checkRootOnlyDirectives(rel string, f *rule.File) error {
+	if f == nil || rel == "" {
+		return nil
+	}
+	for _, d := range f.Directives {
+		if rootOnlyDirectives[d.Key] {
+			return fmt.Errorf("%s: %s is only allowed in the root BUILD file", path.Join(rel, filepath.Base(f.Path)), d.Key)
+		}
+	}
+	return nil
 }
 
 func (*rulesPy) Configure(c *config.Config, rel string, f *rule.File) {
@@ -98,6 +127,9 @@ func (*rulesPy) Configure(c *config.Config, rel string, f *rule.File) {
 			bundlesPackage: "bazel/lazy_bundles",
 		}
 		c.Exts[languageName] = s
+	}
+	if err := checkRootOnlyDirectives(rel, f); err != nil {
+		log.Fatalf("%s: %v", languageName, err)
 	}
 	if f == nil || rel != "" {
 		return
@@ -220,6 +252,9 @@ func (l *rulesPy) GenerateRules(args language.GenerateArgs) language.GenerateRes
 	s := args.Config.Exts[languageName].(*settings)
 	l.analyze(args.Config, s)
 	var res language.GenerateResult
+	if l.result.Disabled[args.Rel] {
+		return res
+	}
 	if args.Rel == s.bundlesPackage {
 		current := map[string]bool{}
 		for _, b := range l.result.Bundles {

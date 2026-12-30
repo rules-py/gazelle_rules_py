@@ -150,3 +150,43 @@ func TestGeneratesBundleAndPytestRuleWithInitsAndConftest(t *testing.T) {
 		t.Errorf("test lazy_deps = %v, want empty", got)
 	}
 }
+
+func TestDisabledDirectoryKeepsItsRules(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"legacy/BUILD.bazel": "# gazelle:rules_py_extension disabled\n\npy_library(\n    name = \"a\",\n    srcs = [\"a.py\"],\n)\n",
+		"legacy/a.py":        "",
+	})
+	c, lang := configureRoot(t, root, "")
+	f, err := rule.LoadFile(filepath.Join(root, "legacy/BUILD.bazel"), "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lang.Configure(c, "legacy", f)
+	res := lang.GenerateRules(language.GenerateArgs{
+		Config:       c,
+		Dir:          filepath.Join(root, "legacy"),
+		Rel:          "legacy",
+		File:         f,
+		RegularFiles: []string{"BUILD.bazel", "a.py"},
+	})
+	if len(res.Gen) != 0 || len(res.Empty) != 0 {
+		t.Errorf("GenerateRules in a disabled directory: Gen = %d, Empty = %d, want none", len(res.Gen), len(res.Empty))
+	}
+}
+
+func TestRootOnlyDirectivesAreRejectedElsewhere(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"app/BUILD.bazel": "# gazelle:rules_py_roots app\n# gazelle:rules_py_extension enabled\n"})
+	f, err := rule.LoadFile(filepath.Join(root, "app/BUILD.bazel"), "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkRootOnlyDirectives("app", f)
+	if err == nil || err.Error() != "app/BUILD.bazel: rules_py_roots is only allowed in the root BUILD file" {
+		t.Errorf("checkRootOnlyDirectives = %v", err)
+	}
+	if err := checkRootOnlyDirectives("", f); err != nil {
+		t.Errorf("checkRootOnlyDirectives at the root = %v, want nil", err)
+	}
+}
