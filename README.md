@@ -22,7 +22,7 @@ A [Bazel Gazelle](https://github.com/bazel-contrib/bazel-gazelle) language exten
 
 ### 1. `MODULE.bazel`
 
-`gazelle_rules_py` is not in BCR yet, and it needs a `rules_py` release newer than the one in BCR today ([aspect-build/rules_py#1733](https://github.com/aspect-build/rules_py/issues/1733)). Until both are published, pin them with `git_override` (matching `examples/brownfield/MODULE.bazel`):
+`gazelle_rules_py` is not in BCR yet, and `rules_py` currently pins open PR [aspect-build/rules_py#1725](https://github.com/aspect-build/rules_py/pull/1725) from the lazy-deps stack until the `rules_py` release ([aspect-build/rules_py#1733](https://github.com/aspect-build/rules_py/issues/1733)). Until both are published, pin them with `git_override` (matching `examples/brownfield/MODULE.bazel`):
 
 ```starlark
 bazel_dep(name = "gazelle", version = "0.55.0")
@@ -31,13 +31,13 @@ bazel_dep(name = "rules_py", version = "0.0.0")
 
 git_override(
     module_name = "gazelle_rules_py",
-    commit = "6528b8adb7c72f3274045f449e8ca93187f6200c",
+    commit = "8541f009d2863d832e9bcb3b5fc0a00290e1248b",
     remote = "https://github.com/rules-py/gazelle_rules_py.git",
 )
 
 git_override(
     module_name = "rules_py",
-    commit = "fa9c1761d2fe09d3e06ab64c677850bdee1d2fcd",
+    commit = "e8231729abd9700f154338b2874839a78b3eca64",
     remote = "https://github.com/aspect-build/rules_py.git",
 )
 ```
@@ -112,7 +112,7 @@ Configure directives in the root `BUILD.bazel`. All `rules_py_*` directives exce
 | `# gazelle:rules_py_bundles <pkg>` | `bazel/lazy_bundles` | Bazel package where cycle bundle `py_library` targets are generated. |
 | `# gazelle:rules_py_modules <file>` | (none) | Repository-relative path to the third-party module map: a JSON file of module names to Bazel labels, or a rules_python `gazelle_python.yaml` (`.yaml`/`.yml`). |
 | `# gazelle:rules_py_string_refs <dirs>` | (none) | Comma-separated directories whose dotted string literals are resolved as lazy module references (for settings modules). `patch(...)` targets are resolved everywhere. |
-| `# gazelle:rules_py_emit_type_deps <bool>` | `false` | When `true`, emits `type_deps` on `py_library` targets for `TYPE_CHECKING` imports. Defaults to `false` because it requires `rules_py` with `type_deps` (`aspect-build/rules_py#1724`); `TYPE_CHECKING` imports are always excluded from `deps` and `lazy_deps`. |
+| `# gazelle:rules_py_emit_type_deps <bool>` | `false` | When `true`, emits `type_deps` on `py_library` targets for `TYPE_CHECKING` imports (enabled in `examples/brownfield`). `TYPE_CHECKING` imports are always excluded from `deps` and `lazy_deps`. |
 | `# gazelle:rules_py_extension <enabled\|disabled>` | `enabled` | Turns the plugin off for a directory and the ones below it, in any `BUILD.bazel` or `BUILD`; a directory below can enable it again. Python files of a disabled directory are not scanned and its rules are left as they are, so an area can be adopted later. Imports into it resolve through `# gazelle:resolve py` or `rules_py_modules`, or are reported as unmapped. |
 | `# gazelle:rules_py_generate_tests <bool>` | `true` | In any `BUILD.bazel` or `BUILD`, for that directory and the ones below it. With `false`, `test_*.py` and `*_test.py` are emitted as `py_library` instead of `py_pytest_test`, for packages whose tests run from a hand-written target. A hand-written `py_test` or `py_pytest_test` there is left as it is, unless a `py_pytest_test` is named after a test file (`test_foo` for `test_foo.py`), which is taken as generated and removed. As a `py_library`, a test file no longer gets `pytest`, the ancestor `conftest.py` and `__init__.py` libraries, or its lazy deps in `deps`: the hand-written target has to bring them. |
 | `# gazelle:resolve py <module> <label>` | (none) | Standard Gazelle override, honored in the `BUILD.bazel` where it appears and below. When a file imports `<module>` or a submodule of it, the dep is `<label>`, ahead of the first-party graph and the third-party map. The label goes where the import would: `deps`, `lazy_deps` for a deferred import, `type_deps` for a `TYPE_CHECKING` one. The import graph, cycles and bundles stay the same: only the emitted label changes, so a bundle the overridden module belongs to, and the `lazy_deps` reached through it, are kept. Relative imports are never overridden. |
@@ -130,7 +130,7 @@ bazel run //cmd/analyze -- --roots=. --skip=third_party --string-refs=settings /
 
 `examples/brownfield` is a standalone Bazel module demonstrating:
 
-- `TYPE_CHECKING` import cycle
+- `TYPE_CHECKING` import cycle emitted as `type_deps` (`# gazelle:rules_py_emit_type_deps true`)
 - Deferred import cycle resolved via a bundle in `bazel/lazy_bundles`
 - `mock.patch` targeting a module without a direct import
 - Dotted string module references in `settings/`
